@@ -61,7 +61,7 @@ Every button, troop slot and drop point is stored as an **(x, y) pixel coordinat
 ```
 (0,0) ───────────────────────────── x ──► (3216,0)
   │
-  │        (2840,1000) = Next button
+  │        
   y
   ▼
 (0,1440)
