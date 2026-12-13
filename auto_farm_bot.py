@@ -1,0 +1,670 @@
+"""Screen-aware version of bot.py.
+
+Instead of fixed sleeps between menu taps, it watches the phone's screen live
+(scrcpy video stream decoded in Python, no window), works out which screen
+the game is on, and taps that screen's button.
+
+  python auto_farm_bot.py capture          # save one reference screenshot per screen (do this once)
+  python auto_farm_bot.py capture results  # re-capture just one screen
+  python auto_farm_bot.py check            # live view of what the bot thinks it sees (for tuning)
+  python auto_farm_bot.py                  # run the bot  (S = stop after this attack, Q = quit now)
+"""
+import atexit
+import configparser
+import msvcrt
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import av
+import cv2
+import numpy as np
+from colorama import Fore, Style, just_fix_windows_console
+
+just_fix_windows_console()
+DIM, BOLD, RESET = Style.DIM, Style.BRIGHT, Style.RESET_ALL
+GOLD, ELIXIR, DARK = Fore.YELLOW, Fore.LIGHTMAGENTA_EX, Fore.BLUE
+
+
+def say(msg, color=""):
+    print(f"{color}{msg}{RESET}", flush=True)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCREENS_DIR = os.path.join(HERE, "screens")
+ADB = os.path.join(HERE, "adb.exe")
+
+MATCH_THRESHOLD = 0.8   # raise if it confuses screens, lower if it misses them
+BOX_W, BOX_H = 300, 180  # area around each button used to recognise the screen
+SEARCH_PAD = 40          # how far (px) the button may drift and still be found
+UNKNOWN_SAVE_AFTER = 30  # seconds on an unknown screen before saving a screenshot
+STABLE_FOR = 0.3         # a screen must hold this long before the bot acts on it
+END_GRACE = 5            # seconds after tapping Okay on End Battle during which the battle screen is ignored
+
+#///////////////////////////////////# PICK A REWARD (in-game event, from bot1.py)
+
+PICK_REWARD = True       # set in settings.ini (these values are only used if it is missing)
+REWARD_LOOK = (1605, 246)  # center of the "Pick a Reward!" banner text (screens/reward.png)
+REWARD_TAP = (1676, 900)   # the reward to pick (same as bot1's temp.py)
+REWARD_THRESHOLD = 0.7     # same as bot1
+REWARD_TIMEOUT = 60        # give up waiting for the banner after this many seconds
+
+#///////////////////////////////////# SKIP POOR BASES
+
+# set in settings.ini (these values are only used if it is missing)
+SKIP_POOR_BASES = True
+LOOT_RULE = "any"
+MIN_GOLD = 0
+MIN_ELIXIR = 0
+MIN_DARK = 2_000
+MAX_SKIPS = 15
+
+SETTINGS_FILE = os.path.join(HERE, "settings.ini")
+_settings_mtime = None
+
+
+def load_settings(path=None):
+    """Re-read settings.ini if it changed since the last read. True if new settings were applied;
+    a broken file is reported and the previous settings are kept."""
+    global _settings_mtime, PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS
+    path = path or SETTINGS_FILE
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return False
+    if mtime == _settings_mtime:
+        return False
+    _settings_mtime = mtime
+    try:
+        cfg = configparser.ConfigParser()
+        cfg.read(path, encoding="utf-8")
+        num = lambda key: int(cfg.get("auto_farm_bot", key).replace(",", "").replace("_", ""))
+        new = (cfg.getboolean("auto_farm_bot", "pick_reward"), cfg.getboolean("auto_farm_bot", "skip_poor_bases"),
+               cfg.get("auto_farm_bot", "loot_rule").strip().lower(),
+               num("min_gold"), num("min_elixir"), num("min_dark"), num("max_skips"))
+        if new[2] not in ("all", "any"):
+            raise ValueError("loot_rule must be all or any")
+        if min(new[3:]) < 0:
+            raise ValueError("numbers can't be negative")
+    except (ValueError, configparser.Error) as e:
+        say(f"     ! settings.ini not applied ({e}), keeping the previous settings", Fore.YELLOW)
+        return False
+    PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS = new
+    return True
+
+NEXT_TAP = (2840, 1000)                      # Next button on the scouting screen
+NEXT_COST_AREA = (2800, 1035, 2960, 1085)    # x0, y0, x1, y1 of the "1800" under Next
+AVAIL_ROWS = {"gold": 202, "elixir": 282, "dark": 366}  # y center of each "Available Loot" number
+AVAIL_X = (272, 720)                         # the numbers start just right of the icons
+
+# screen name -> (button to tap on that screen, description for capture)
+# The area around that button is what identifies the screen.
+# Order matters: the first screen that matches wins, so popups go before the screen behind them.
+SCREENS = {
+    "home":        ((305, 1302),  "HOME village (Battle button visible)"),
+    "battle_menu": ((554, 1026),  "BATTLE MENU (Find a Match button visible)"),
+    "army":        ((2697, 1294), "ARMY screen (Attack button visible)"),
+    "end_confirm": ((1809, 882),  "END BATTLE confirm popup (Okay visible)"),
+    "battle":      ((403, 1087),  "ENEMY BASE loaded, before deploying (End Battle visible)"),
+    "results":     ((1646, 1260), "RESULTS screen (Return Home visible)"),
+}
+
+# Screens recognised by a tighter box than BOX_W x BOX_H around the tap point: (center x, center y, w, h).
+# battle: just the End Battle button, so the enemy base behind it doesn't change the score.
+LOOK = {
+    "battle": (325, 1075, 280, 80),
+}
+
+
+#///////////////////////////////////# LOOT (read off the results screen)
+
+LOOT_ROWS = {"gold": 662, "elixir": 757, "dark": 852}  # y center of each "You got" number
+LOOT_X = (1250, 1668)     # the numbers are right-aligned just left of the resource icons
+BONUS_AREA = (2050, 560, 2470, 1000)  # x0, y0, x1, y1: league bonus panel right of "You got"
+BONUS_WAIT = 4            # the bonus appears after "You got" finishes counting; give up after this long
+DIGITS_DIR = os.path.join(SCREENS_DIR, "digits")  # labelled digit shapes, file name starts with the digit
+DIGIT_SIZE = (20, 28)
+
+
+def region(name):
+    x, y = SCREENS[name][0]
+    return LOOK.get(name, (x, y, BOX_W, BOX_H))
+
+
+#///////////////////////////////////# ADB
+
+def tap(x, y):
+    subprocess.run([ADB, "shell", "input", "tap", str(x), str(y)], stdin=subprocess.DEVNULL)
+
+
+def run_helper(name):
+    # helpers call plain "adb"; put this folder first on PATH so they find our adb.exe
+    env = {**os.environ, "PATH": HERE + os.pathsep + os.environ.get("PATH", "")}
+    subprocess.run([sys.executable, os.path.join(HERE, name)], cwd=HERE, env=env, stdin=subprocess.DEVNULL)
+
+
+#///////////////////////////////////# LIVE SCREEN (scrcpy video stream, no window)
+
+SCRCPY_VERSION = "3.3.1"   # must match the scrcpy-server file in this folder
+STREAM_PORT = 27199
+PHONE_JAR = "/data/local/tmp/auto_farm_bot-scrcpy-server.jar"
+
+_latest = None   # newest decoded frame
+_server = None   # adb shell process running scrcpy-server on the phone
+_alive = False   # False until connected, and again if the stream drops (then screenshot() reconnects)
+
+
+def _decode(sock, data):
+    global _latest, _alive
+    codec = av.CodecContext.create("h264", "r")
+    try:
+        while data:
+            try:
+                for packet in codec.parse(data):
+                    for frame in codec.decode(packet):
+                        _latest = frame
+            except av.error.InvalidDataError:
+                pass  # a damaged packet only costs one frame
+            data = sock.recv(1 << 16)
+    except OSError:
+        pass
+    # never let the bot act on the last frozen frame
+    _latest, _alive = None, False
+    say("     ! Phone screen stream dropped, reconnecting...", Fore.YELLOW)
+
+
+def _stop_stream():
+    if _server and _server.poll() is None:
+        _server.kill()
+    subprocess.run([ADB, "forward", "--remove", f"tcp:{STREAM_PORT}"], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+atexit.register(_stop_stream)
+
+
+def start_stream():
+    global _server, _alive
+    _stop_stream()  # clear a dropped stream's leftovers
+    subprocess.run([ADB, "push", os.path.join(HERE, "scrcpy-server"), PHONE_JAR], capture_output=True, check=True, stdin=subprocess.DEVNULL)
+    subprocess.run([ADB, "forward", f"tcp:{STREAM_PORT}", "localabstract:scrcpy"], capture_output=True, check=True, stdin=subprocess.DEVNULL)
+    _server = subprocess.Popen(
+        [ADB, "shell", f"CLASSPATH={PHONE_JAR}", "app_process", "/", "com.genymobile.scrcpy.Server", SCRCPY_VERSION,
+         "tunnel_forward=true", "audio=false", "control=false", "cleanup=false",
+         "raw_stream=true", "video_codec=h264", "max_size=0", "max_fps=30"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # adb accepts the connection before the server is listening, so retry until video bytes arrive
+    for _ in range(50):
+        time.sleep(0.1)
+        sock = socket.create_connection(("127.0.0.1", STREAM_PORT))
+        first = sock.recv(1 << 16)
+        if first:
+            _alive = True
+            threading.Thread(target=_decode, args=(sock, first), daemon=True).start()
+            say("  Phone screen connected", Fore.GREEN)
+            return
+        sock.close()
+    sys.exit("[STREAM] Could not start the scrcpy video stream. Is the phone connected? (adb devices)")
+
+
+def screenshot():
+    """Newest frame of the phone screen, grayscale, at the phone's full resolution."""
+    if not _alive:
+        start_stream()
+    end = time.time() + 5
+    while _latest is None and time.time() < end:
+        time.sleep(0.01)
+    if _latest is None:
+        say("  ! No video frames yet", Fore.RED)
+        return None
+    return _latest.to_ndarray(format="gray")
+
+
+#///////////////////////////////////# SCREEN RECOGNITION
+
+def crop(img, x, y, bw, bh, pad=0):
+    h, w = img.shape[:2]
+    x0, y0 = max(0, x - bw // 2 - pad), max(0, y - bh // 2 - pad)
+    x1, y1 = min(w, x + bw // 2 + pad), min(h, y + bh // 2 + pad)
+    return img[y0:y1, x0:x1]
+
+
+def load_templates(folder=SCREENS_DIR):
+    templates = {}
+    for name in SCREENS:
+        path = os.path.join(folder, f"{name}.png")
+        img = cv2.imread(path, cv2.IMREAD_GRAYSCALE) if os.path.exists(path) else None
+        if img is not None:
+            templates[name] = crop(img, *region(name))
+    return templates
+
+
+def scores(img, templates):
+    result = {}
+    for name, tpl in templates.items():
+        area = crop(img, *region(name), SEARCH_PAD)
+        if area.shape[0] < tpl.shape[0] or area.shape[1] < tpl.shape[1]:
+            result[name] = -1.0
+            continue
+        result[name] = float(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED).max())
+    return result
+
+
+def detect(img, templates):
+    """First screen (in SCREENS order) that passes the threshold, or None."""
+    s = scores(img, templates)
+    return next((n for n in SCREENS if s.get(n, -1) >= MATCH_THRESHOLD), None)
+
+
+def current_screen(templates):
+    img = screenshot()
+    return (detect(img, templates), img) if img is not None else (None, None)
+
+
+def stable_screen(templates):
+    """Screen that has stayed the same for STABLE_FOR seconds, so flashes during transitions
+    (e.g. the village showing for a moment after tapping Attack) are ignored."""
+    name, img = current_screen(templates)
+    since = time.time()
+    while time.time() - since < STABLE_FOR:
+        check_keys()
+        now, img = current_screen(templates)
+        if now != name:
+            name, since = now, time.time()
+    return name, img
+
+
+def wait_until_left(name, templates, timeout=5):
+    """After a tap, wait for the screen to change so the same button isn't tapped twice."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if current_screen(templates)[0] != name:
+            return
+
+
+#///////////////////////////////////# ATTACK (same taps and in-battle timings as bot.py)
+
+def attack():
+    tap(671, 1328)            # slot 1
+    run_helper("rapid_taps.py")
+    tap(864, 1302)            # slot 2
+    run_helper("rapid_taps2.py")
+
+    run_helper("heroes.py")
+    time.sleep(1)
+
+    tap(1816, 1307)           # slot 7 spell
+    time.sleep(0.5)
+    run_helper("spell.py")
+    tap(3016, 900)            # 4x speed
+
+    if PICK_REWARD:
+        pick_reward()
+
+    sleep_watching(6)         # in-battle timing: let troops reach the base
+    run_helper("abilities.py")
+    sleep_watching(9)
+
+
+def reward_score(img, tpl):
+    area = crop(img, *REWARD_LOOK, tpl.shape[1], tpl.shape[0], SEARCH_PAD)
+    return float(cv2.matchTemplate(area, tpl, cv2.TM_CCOEFF_NORMED).max())
+
+
+def load_reward():
+    path = os.path.join(SCREENS_DIR, "reward.png")
+    return cv2.imread(path, cv2.IMREAD_GRAYSCALE) if os.path.exists(path) else None
+
+
+def reward_visible(img):
+    return PICK_REWARD and img is not None and reward_score(img, load_reward()) >= REWARD_THRESHOLD
+
+
+def take_reward():
+    say("     Reward picked", Fore.CYAN)
+    time.sleep(1.5)   # same delays as temp.py
+    tap(*REWARD_TAP)
+    time.sleep(1.5)
+
+
+def pick_reward():
+    """Wait for the first "Pick a Reward!" banner (30% damage), then pick the reward (bot1.py + temp.py)."""
+    end = time.time() + REWARD_TIMEOUT
+    while time.time() < end:
+        check_keys()
+        if reward_visible(screenshot()):
+            take_reward()
+            return
+
+
+def sleep_watching(seconds):
+    """Sleep, but pick any reward banner that pops up meanwhile (the second one comes at 65% damage)."""
+    end = time.time() + seconds
+    while time.time() < end:
+        check_keys()
+        if reward_visible(screenshot()):
+            take_reward()
+
+
+#///////////////////////////////////# LOOT READING
+
+_digits = None
+
+
+def load_digits():
+    global _digits
+    if _digits is None:
+        _digits = [(f[0], cv2.resize((cv2.imread(os.path.join(DIGITS_DIR, f), cv2.IMREAD_GRAYSCALE) > 127)
+                                     .astype(np.float32), DIGIT_SIZE, interpolation=cv2.INTER_AREA))
+                   for f in os.listdir(DIGITS_DIR) if f.endswith(".png")]
+    return _digits
+
+
+def classify(mask):
+    h, w = mask.shape
+    if w / h < 0.5:
+        return "1"  # the only narrow digit
+    shape = cv2.resize(mask.astype(np.float32), DIGIT_SIZE, interpolation=cv2.INTER_AREA)
+    return min((np.abs(shape - t).mean(), d) for d, t in load_digits() if d != "1")[1]
+
+
+def white_blobs(roi):
+    """(x, y, w, h, mask) of each bright white shape, left to right."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((roi > 225).astype(np.uint8))
+    return sorted(((x, y, w, h, labels[y:y + h, x:x + w] == i)
+                   for i, (x, y, w, h, area) in enumerate(stats) if i and area > 30), key=lambda b: b[0])
+
+
+def read_number(img, y):
+    """Read one white "You got" number on the results screen (0 if there is none)."""
+    text = "".join(classify(m) for x, top, w, h, m in white_blobs(img[y - 45:y + 45, LOOT_X[0]:LOOT_X[1]])
+                   if 30 <= h <= 60 and w < h * 1.2)  # skip icon edges and specks
+    return int(text) if text else 0
+
+
+def read_row(roi, threshold, max_gap=60):
+    """Left-aligned number of 20-40 px digits; stops at a gap wider than max_gap (clouds, icons after it)."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((roi > threshold).astype(np.uint8))
+    digits = sorted((i for i in range(1, count)
+                     if 20 <= stats[i][3] <= 40 and stats[i][2] < stats[i][3] * 1.2 and stats[i][4] > 40),
+                    key=lambda i: stats[i][0])
+    text, right = "", None
+    for i in digits:
+        x, y, w, h, _ = stats[i]
+        if right is not None and x - right > max_gap:
+            break
+        text += classify(labels[y:y + h, x:x + w] == i)
+        right = x + w
+    return int(text) if text else 0
+
+
+def available_loot(img):
+    """"Available Loot" on the scouting screen; None until it shows. The digits are tinted, hence 205."""
+    cv2.imwrite(os.path.join(SCREENS_DIR, "last_scout.png"), img)  # to check a skip decision by eye
+    v = {k: read_row(img[y - 30:y + 30, AVAIL_X[0]:AVAIL_X[1]], 205) for k, y in AVAIL_ROWS.items()}
+    return v if any(v.values()) else None
+
+
+def next_cost(img):
+    x0, y0, x1, y1 = NEXT_COST_AREA
+    return read_row(img[y0:y1, x0:x1], 225)
+
+
+def worth_attacking(avail):
+    mins = {"gold": MIN_GOLD, "elixir": MIN_ELIXIR, "dark": MIN_DARK}
+    checks = [avail[k] >= m for k, m in mins.items() if m > 0]
+    if not checks:
+        return True
+    return all(checks) if LOOT_RULE == "all" else any(checks)
+
+
+def read_bonus(img):
+    """League bonus rows ("+401800" next to each icon), top to bottom; [] while the panel is empty."""
+    x0, y0, x1, y1 = BONUS_AREA
+    rows, last_center = [], None  # a blob within 6 px (vertically) of the previous one joins its row
+    for b in sorted(white_blobs(img[y0:y1, x0:x1]), key=lambda b: b[1] + b[3] / 2):
+        center = b[1] + b[3] / 2
+        if last_center is not None and center - last_center <= 6:
+            rows[-1].append(b)
+        else:
+            rows.append([b])
+        last_center = center
+    values = []
+    for row in rows:
+        row.sort(key=lambda b: b[0])
+        x, y, w, h, m = row[0]
+        if not (10 <= h < 20 and abs(w - h) <= 6):
+            continue  # a bonus row starts with "+"; this skips the "98% Bonus:" heading and icon glints
+        digits = [classify(m) for x, y, w, h, m in row[1:] if 20 <= h <= 34 and w < h * 1.2]
+        if digits:
+            values.append(int("".join(digits)))
+    return values
+
+
+def read_stable(reader, timeout):
+    """Keep reading until two reads 0.4 s apart agree (the numbers count up on screen)."""
+    last, end = None, time.time() + timeout
+    while time.time() < end:
+        check_keys()
+        img = screenshot()
+        value = reader(img) if img is not None else None
+        if img is not None:
+            cv2.imwrite(os.path.join(SCREENS_DIR, "last_results.png"), img)  # to check a reading by eye
+        if value and value == last:
+            return value
+        last = value
+        time.sleep(0.4)
+    return last
+
+
+def read_loot(timeout=6):
+    """(loot, bonus) from the results screen, as {"gold", "elixir", "dark"} dicts."""
+    def you_got(img):
+        v = {k: read_number(img, y) for k, y in LOOT_ROWS.items()}
+        return v if any(v.values()) else None
+
+    loot = read_stable(you_got, timeout) or {k: 0 for k in LOOT_ROWS}
+    rows = read_stable(read_bonus, BONUS_WAIT) or []
+    bonus = dict(zip(LOOT_ROWS, rows + [0] * (3 - len(rows))))
+    return loot, bonus
+
+
+def loot_line(label, loot, sign=""):
+    return (f"     {label:<6} {GOLD}Gold {sign}{loot['gold']:>11,}{RESET}   "
+            f"{ELIXIR}Elixir {sign}{loot['elixir']:>11,}{RESET}   "
+            f"{DARK}{BOLD}Dark {sign}{loot['dark']:>9,}{RESET}")
+
+
+#///////////////////////////////////# KEYS (S = stop after this attack, Q = quit now)
+
+stop_after = False
+
+
+def check_keys():
+    global stop_after
+    while msvcrt.kbhit():
+        key = msvcrt.getwch().lower()
+        if key == "q":
+            raise KeyboardInterrupt
+        if key == "s":
+            stop_after = not stop_after
+            say("     >> Will stop after this attack" if stop_after else "     >> Carrying on (stop cancelled)",
+                Fore.YELLOW + BOLD)
+
+
+#///////////////////////////////////# MODES
+
+def capture(only=None):
+    os.makedirs(SCREENS_DIR, exist_ok=True)
+    for name, (_, desc) in SCREENS.items():
+        if only and name != only:
+            continue
+        if input(f"Open the {desc} on the phone, then press Enter (s = skip): ").strip().lower() == "s":
+            continue
+        img = screenshot()
+        if img is not None:
+            cv2.imwrite(os.path.join(SCREENS_DIR, f"{name}.png"), img)
+            print(f"  saved screens/{name}.png")
+
+
+def check():
+    templates = load_templates()
+    reward = load_reward()
+    while True:
+        img = screenshot()
+        if img is None:
+            continue
+        s = scores(img, templates)
+        if reward is not None:
+            s["reward"] = reward_score(img, reward)
+        line = " | ".join(f"{n}: {v:.2f}" for n, v in s.items())
+        print(f"\r[{detect(img, templates) or 'UNKNOWN':>11}] {line}   ", end="", flush=True)
+
+
+def show_settings():
+    say(f"  Pick a Reward   {Fore.GREEN + 'ON' if PICK_REWARD else Fore.RED + 'OFF'}")
+    if SKIP_POOR_BASES:
+        rule = "all of" if LOOT_RULE == "all" else "any of"
+        say(f"  Skip bases      {Fore.GREEN}ON{RESET}  attack if {rule}: {GOLD}gold {MIN_GOLD:,}{RESET}  "
+            f"{ELIXIR}elixir {MIN_ELIXIR:,}{RESET}  {DARK}{BOLD}dark {MIN_DARK:,}{RESET}  "
+            f"{DIM}(max {MAX_SKIPS} skips){RESET}")
+    else:
+        say(f"  Skip bases      {Fore.RED}OFF")
+
+
+def run():
+    templates = load_templates()
+    missing = [n for n in SCREENS if n not in templates]
+    if missing:
+        sys.exit(f"Missing reference screenshots: {missing}. Run: python auto_farm_bot.py capture")
+    if load_reward() is None:
+        sys.exit("screens/reward.png is missing")
+    load_settings()
+
+    say(f"\n  {BOLD}auto_farm_bot{RESET}")
+    say(f"  {'─' * 40}", DIM)
+    show_settings()
+    say(f"  Keys           {BOLD}S{RESET} stop after this attack   {BOLD}Q{RESET} quit now")
+    say(f"  {'─' * 40}", DIM)
+
+    turn = 1
+    deployed = False          # True once troops are down in the current battle
+    ended_at = 0              # when Okay on the End Battle popup was tapped
+    header_shown = False
+    loop_start = start = time.time()
+    unknown_since = None
+    total = {k: 0 for k in LOOT_ROWS}
+    done = 0
+    skips = 0                 # Nexts in a row for the current search
+    skipped = spent = 0       # whole session: bases skipped, gold spent on Next
+
+    try:
+        while True:
+            name, img = stable_screen(templates)
+
+            if load_settings():
+                say(f"\n  {BOLD}Settings updated{RESET}")
+                show_settings()
+
+            # a reward banner blocks End Battle, so pick it first (it can show up any time in the battle)
+            if deployed and reward_visible(img):
+                take_reward()
+                continue
+            # after Okay, the battle screen can linger before results: don't tap End Battle again
+            ending = time.time() - ended_at < END_GRACE
+
+            if name is None:
+                unknown_since = unknown_since or time.time()
+                if deployed and not ending and time.time() - unknown_since > 3:
+                    # mid-battle the button reads "Surrender", so it may not match "battle": retry the end tap
+                    tap(*SCREENS["battle"][0])
+                    unknown_since = None
+                elif time.time() - unknown_since > UNKNOWN_SAVE_AFTER:
+                    path = os.path.join(SCREENS_DIR, f"unknown_{int(time.time())}.png")
+                    cv2.imwrite(path, img)
+                    say(f"     ! unknown screen for {UNKNOWN_SAVE_AFTER}s, saved {path}", Fore.YELLOW)
+                    unknown_since = None
+                continue
+            unknown_since = None
+
+            if name == "battle" and ending:
+                continue
+
+            if name in ("home", "battle_menu", "army"):
+                # no battle can be running here, even if its results screen was missed
+                deployed, ended_at, skips = False, 0, 0
+
+            if not header_shown:
+                say(f"\n  {BOLD}Attack {turn}{RESET} {DIM}{'─' * 33}{RESET}")
+                header_shown = True
+
+            if name == "end_confirm":
+                ended_at = time.time()
+
+            if name == "battle" and not deployed:
+                if SKIP_POOR_BASES and skips < MAX_SKIPS:
+                    avail = read_stable(available_loot, 3)  # stable read waits out the clearing clouds
+                    if avail and not worth_attacking(avail):
+                        cost = next_cost(screenshot())  # fresh frame: clouds are gone by now
+                        tap(*NEXT_TAP)
+                        skips += 1
+                        skipped += 1
+                        spent += cost
+                        wait_until_left("battle", templates)
+                        continue
+                note = f" (skipped {skips} bases{', attacking anyway' if skips >= MAX_SKIPS else ''})" if skips else ""
+                say(f"     Attack started{note}")
+                skips = 0
+                attack()
+                deployed = True
+
+            if name == "results":
+                got, bonus = read_loot()
+                loot = {k: got[k] + bonus[k] for k in got}
+                d = time.time() - loop_start
+                done += 1
+                total = {k: total[k] + loot[k] for k in total}
+                say("     Battle ended")
+                say(f"     Done in {d:.1f}s", Fore.GREEN)
+                say(loot_line("Loot", got, "+"))
+                if any(bonus.values()):
+                    say(loot_line("Bonus", bonus, "+"))
+                    say(loot_line("Total", loot, "+"))  # this attack's loot + bonus; session total is shown at the end
+                turn += 1
+                deployed = False
+                ended_at = 0
+                header_shown = False
+                loop_start = time.time()
+
+            tap(*SCREENS[name][0])
+            wait_until_left(name, templates)
+
+            if name == "results" and stop_after:
+                say("\n  Stopped after the attack, as asked.", Fore.YELLOW)
+                break
+
+    except KeyboardInterrupt:
+        say("\n  Stopped.", Fore.YELLOW)
+
+    t = time.time() - start
+    say(f"\n  {BOLD}Session summary{RESET} {DIM}{'─' * 24}{RESET}")
+    say(f"     Attacks  {done}")
+    say(f"     Runtime  {int(t // 60)} min {int(t % 60)} sec" + (f"   ({t / done:.1f}s per attack)" if done else ""))
+    if skipped:
+        say(f"     Skipped  {skipped} bases   ({spent:,} gold spent on Next)")
+    say(f"     {GOLD}Gold     {total['gold']:>12,}")
+    say(f"     {ELIXIR}Elixir   {total['elixir']:>12,}")
+    say(f"     {DARK}{BOLD}Dark     {total['dark']:>12,}")
+    say("")
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if mode == "capture":
+        capture(sys.argv[2] if len(sys.argv) > 2 else None)
+    elif mode == "check":
+        check()
+    else:
+        run()

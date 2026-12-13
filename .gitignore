@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+
+# Third-party binaries: download them from the scrcpy release (see README)
+adb.exe
+AdbWinApi.dll
+AdbWinUsbApi.dll
+scrcpy-server
+
+# Written by the bot while it runs
+screens/last_results.png
+screens/last_scout.png
+unknown_*.png
+screens/unknown_*.png
+
+# Raw phone screenshots (personal, not used by the bot)
+screens/Screenshot_*.jpg
+
+# Shows the in-game name: each user captures their own (python auto_farm_bot.py capture home)
+screens/home.png

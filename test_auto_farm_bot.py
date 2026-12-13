@@ -1,0 +1,96 @@
+"""Offline check of auto_farm_bot's screen recognition: python test_auto_farm_bot.py"""
+import os
+import tempfile
+
+import cv2
+import numpy as np
+
+import auto_farm_bot
+
+rng = np.random.default_rng(0)
+fake = {n: rng.integers(0, 255, (1440, 3200), np.uint8) for n in auto_farm_bot.SCREENS}
+
+with tempfile.TemporaryDirectory() as d:
+    for n, img in fake.items():
+        cv2.imwrite(os.path.join(d, f"{n}.png"), img)
+    templates = auto_farm_bot.load_templates(d)
+
+assert set(templates) == set(auto_farm_bot.SCREENS)
+for n, img in fake.items():
+    assert auto_farm_bot.detect(img, templates) == n, n
+    shifted = np.roll(img, (12, -15), axis=(0, 1))  # small drift is still recognised
+    assert auto_farm_bot.detect(shifted, templates) == n, f"{n} shifted"
+assert auto_farm_bot.detect(rng.integers(0, 255, (1440, 3200), np.uint8), templates) is None
+
+# reward banner: found where bot1's ROI puts it, not found on the normal screens
+reward = auto_farm_bot.load_reward()
+battle = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "battle.png"), cv2.IMREAD_GRAYSCALE)
+trigger = cv2.imread(os.path.join(auto_farm_bot.HERE, "..", "trigger.png"), cv2.IMREAD_GRAYSCALE)  # bot1's file; test skipped if the folder moved
+if reward is not None and battle is not None and trigger is not None:
+    with_banner = battle.copy()
+    with_banner[150:150 + trigger.shape[0], 1005:1005 + trigger.shape[1]] = trigger  # bot1's ROI
+    assert auto_farm_bot.reward_score(with_banner, reward) >= auto_farm_bot.REWARD_THRESHOLD
+    for n in auto_farm_bot.SCREENS:
+        img = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, f"{n}.png"), cv2.IMREAD_GRAYSCALE)
+        assert auto_farm_bot.reward_score(img, reward) < auto_farm_bot.REWARD_THRESHOLD, n
+
+    # second banner (60%) showing up during a timed wait gets picked exactly once
+    frames = iter([battle, with_banner] + [battle] * 1000)
+    taps = []
+    auto_farm_bot.screenshot = lambda: next(frames)
+    auto_farm_bot.tap = lambda x, y: taps.append((x, y))
+    real_sleep, auto_farm_bot.time.sleep = auto_farm_bot.time.sleep, lambda s: None
+    auto_farm_bot.sleep_watching(0.3)
+    auto_farm_bot.time.sleep = real_sleep
+    assert taps == [auto_farm_bot.REWARD_TAP], taps
+
+# loot on the results screenshot
+results = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "results.png"), cv2.IMREAD_GRAYSCALE)
+if results is not None and os.path.isdir(auto_farm_bot.DIGITS_DIR):
+    loot = {k: auto_farm_bot.read_number(results, y) for k, y in auto_farm_bot.LOOT_ROWS.items()}
+    assert loot == {"gold": 361435, "elixir": 382862, "dark": 15233}, loot
+print("ok")
+
+# league bonus: your screenshot pasted where the panel is; the empty panel reads as no bonus
+sample = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "bonus_sample.jpg"), cv2.IMREAD_GRAYSCALE)
+empty = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "results_empty_bonus.png"), cv2.IMREAD_GRAYSCALE)
+if sample is not None and empty is not None:
+    assert auto_farm_bot.read_bonus(empty) == [], auto_farm_bot.read_bonus(empty)
+    frame = empty.copy()
+    frame[330:330 + sample.shape[0], 1975:1975 + sample.shape[1]] = sample
+    assert auto_farm_bot.read_bonus(frame) == [401800, 401800, 2940], auto_farm_bot.read_bonus(frame)
+    print("bonus ok")
+
+# skip poor bases: Available Loot and Next cost on the scouting screenshot, and the all/any rule
+if battle is not None:
+    avail = auto_farm_bot.available_loot(battle)
+    assert avail == {"gold": 590236, "elixir": 543074, "dark": 10628}, avail
+    assert auto_farm_bot.next_cost(battle) == 1800, auto_farm_bot.next_cost(battle)
+    auto_farm_bot.MIN_GOLD, auto_farm_bot.MIN_ELIXIR, auto_farm_bot.MIN_DARK = 600_000, 500_000, 5_000  # gold too low, others fine
+    auto_farm_bot.LOOT_RULE = "all"
+    assert not auto_farm_bot.worth_attacking(avail)
+    auto_farm_bot.LOOT_RULE = "any"
+    assert auto_farm_bot.worth_attacking(avail)
+    auto_farm_bot.MIN_GOLD = 0  # 0 = ignore gold
+    auto_farm_bot.LOOT_RULE = "all"
+    assert auto_farm_bot.worth_attacking(avail)
+    print("skip ok")
+
+# settings.ini: the real file loads; a changed file is re-read; a broken one keeps the previous values
+assert auto_farm_bot.load_settings(), "settings.ini did not load"
+assert not auto_farm_bot.load_settings(), "unchanged file should not reload"
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "settings.ini")
+    ini = ("[auto_farm_bot]\npick_reward = off\nskip_poor_bases = yes\nloot_rule = all\n"
+           "min_gold = 750,000\nmin_elixir = 0\nmin_dark = 3_000\nmax_skips = 10\n")
+    with open(path, "w") as f:
+        f.write(ini)
+    assert auto_farm_bot.load_settings(path)
+    assert (auto_farm_bot.PICK_REWARD, auto_farm_bot.SKIP_POOR_BASES, auto_farm_bot.LOOT_RULE, auto_farm_bot.MIN_GOLD, auto_farm_bot.MIN_ELIXIR,
+            auto_farm_bot.MIN_DARK, auto_farm_bot.MAX_SKIPS) == (False, True, "all", 750000, 0, 3000, 10)
+    with open(path, "w") as f:
+        f.write(ini.replace("loot_rule = all", "loot_rule = most"))
+    os.utime(path, (1, 1))  # make sure the change is noticed even within the same second
+    assert not auto_farm_bot.load_settings(path)
+    assert auto_farm_bot.LOOT_RULE == "all" and auto_farm_bot.MIN_GOLD == 750000  # previous values kept
+print("settings ok")
