@@ -2,7 +2,7 @@
 
 A screen-aware auto-farming bot for **Clash of Clans** on an Android phone, controlled from a Windows PC over ADB.
 
-Instead of waiting fixed amounts of time between taps, the bot watches the phone's screen live, recognises which game screen it is on (home village, battle menu, army, enemy base, results…) and taps the right button for that screen. It deploys a preset army, picks event rewards, optionally skips bases with poor loot, and reads the loot and league bonus of every attack.
+The bot watches the phone's screen in real time and recognises which game screen is showing: the home village, the battle menu, the army screen, an enemy base or the results screen. It then taps the right button for that screen, so it reacts as soon as something appears and adapts when loading takes longer or a popup shows up. In battle it deploys your army, picks event rewards, can skip bases with too little loot, and keeps track of the loot and league bonus from every attack.
 
 > **Note:** the tap coordinates, the army deploy scripts and the reference screenshots in this repo were made for one specific phone (1440 x 3216 screen) and one army. On your setup you will most likely need to capture your own screenshots and adjust the coordinates. See [Setting it up for your phone](#setting-it-up-for-your-phone).
 
