@@ -54,6 +54,36 @@ The bot watches the phone's screen in real time and recognises which game screen
    - 4x speed, waits for the troops to reach the base (picking rewards meanwhile), then `abilities.py` (hero abilities), then ends the battle.
 5. **Loot:** on the results screen it reads the "You got" numbers and the league bonus by splitting the digits into shapes and comparing them with the labelled digit images in `screens/digits/`.
 
+## Coordinates and taps
+
+Every button, troop slot and drop point is stored as an **(x, y) pixel coordinate** on the phone's screen. The game runs in landscape, so on a 1440 x 3216 phone the screen is 3216 wide and 1440 tall, with (0, 0) at the top-left corner.
+
+```
+(0,0) ───────────────────────────── x ──► (3216,0)
+  │
+  │        (2840,1000) = Next button
+  y
+  ▼
+(0,1440)
+```
+
+The same coordinates are used for both seeing and tapping:
+
+- **Seeing:** each frame from the video stream is an image of exactly the screen's size (3216 x 1440 pixels), so a screen coordinate is also a pixel position in the frame. To recognise a screen, the bot cuts out the area around a button's coordinate and compares it with the same area of the reference screenshot. Loot numbers are read from fixed areas the same way.
+- **Tapping:** a coordinate is turned into an ADB command that the phone runs as a touch:
+  ```python
+  tap(1646, 1260)                        # Return Home
+  # becomes:  adb shell input tap 1646 1260
+  ```
+  The deploy scripts have many points (one troop is dropped on 11 points, 7 times over). Starting `adb` once per tap would be slow, so they join all taps into **one** command that the phone runs back to back:
+  ```python
+  points = [(1020, 77), (707, 310), (260, 652)]
+  command = " ; ".join(f"input tap {x} {y}" for x, y in points)
+  # adb shell "input tap 1020 77 ; input tap 707 310 ; input tap 260 652"
+  ```
+
+**Finding coordinates on your phone:** turn on *Developer options → Pointer location*. The phone then shows the x/y of your finger at the top of the screen. Hold the phone in landscape with the game open, touch the button or drop point and note the numbers. Alternatively, take a screenshot and read the pixel position in any image editor.
+
 ## Requirements
 
 ### Hardware
