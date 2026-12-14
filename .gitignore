@@ -19,3 +19,6 @@ screens/Screenshot_*.jpg
 
 # Shows the in-game name: each user captures their own (python auto_farm_bot.py capture home)
 screens/home.png
+
+# Your attack history
+loot_log.csv

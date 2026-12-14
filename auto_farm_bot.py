@@ -11,6 +11,7 @@ the game is on, and taps that screen's button.
 """
 import atexit
 import configparser
+import csv
 import msvcrt
 import os
 import socket
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 
 import av
 import cv2
@@ -41,6 +43,11 @@ BOX_W, BOX_H = 300, 180  # area around each button used to recognise the screen
 SEARCH_PAD = 40          # how far (px) the button may drift and still be found
 UNKNOWN_SAVE_AFTER = 30  # seconds on an unknown screen before saving a screenshot
 STABLE_FOR = 0.3         # a screen must hold this long before the bot acts on it
+GAME = "com.supercell.clashofclans"
+RESTART_AFTER = 90      # seconds on unknown screens before the game is restarted
+MAX_RESTARTS = 3        # restarts in a row that don't get back to a known screen, then the bot stops
+LOG_FILE = os.path.join(HERE, "loot_log.csv")  # one row per attack
+LOG_FIELDS = ["time", "seconds", "gold", "elixir", "dark", "bonus_gold", "bonus_elixir", "bonus_dark", "skipped"]
 END_GRACE = 5            # seconds after tapping Okay on End Battle during which the battle screen is ignored
 
 #///////////////////////////////////# PICK A REWARD (in-game event, from bot1.py)
@@ -137,6 +144,35 @@ def region(name):
 
 def tap(x, y):
     subprocess.run([ADB, "shell", "input", "tap", str(x), str(y)], stdin=subprocess.DEVNULL)
+
+
+def game_running():
+    # pidof exits non-zero when the game isn't running (or the phone is gone)
+    return subprocess.run([ADB, "shell", "pidof", GAME], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+
+
+def restart_game():
+    for cmd in (["am", "force-stop", GAME], ["monkey", "-p", GAME, "-c", "android.intent.category.LAUNCHER", "1"]):
+        subprocess.run([ADB, "shell", *cmd], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+_unsaved_rows = []  # rows kept while loot_log.csv can't be written (e.g. open in Excel)
+
+
+def log_attack(row, path=None):
+    path = path or LOG_FILE
+    _unsaved_rows.append(row)
+    try:
+        new = not os.path.exists(path)
+        with open(path, "a", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(LOG_FIELDS)
+            w.writerows(_unsaved_rows)
+        _unsaved_rows.clear()
+    except OSError as e:
+        say(f"     ! loot_log.csv not updated ({e.strerror}). Close it if it's open in Excel; "
+            f"{len(_unsaved_rows)} row(s) will be added next time", Fore.YELLOW)
 
 
 def run_helper(name):
@@ -555,6 +591,9 @@ def run():
     header_shown = False
     loop_start = start = time.time()
     unknown_since = None
+    stuck_since = None        # unknown screens in a row; not reset by the End Battle retries
+    restarts = 0              # game restarts since the last known screen
+    attack_skips = 0
     total = {k: 0 for k in LOOT_ROWS}
     done = 0
     skips = 0                 # Nexts in a row for the current search
@@ -576,6 +615,21 @@ def run():
             ending = time.time() - ended_at < END_GRACE
 
             if name is None:
+                stuck_since = stuck_since or time.time()
+                stuck = time.time() - stuck_since
+                crashed = stuck > 5 and not game_running()
+                if crashed or stuck > RESTART_AFTER:
+                    if restarts >= MAX_RESTARTS:
+                        say(f"\n  ! Still stuck after {MAX_RESTARTS} game restarts - is the phone connected and unlocked? Stopping.", Fore.RED)
+                        break
+                    why = "game was closed" if crashed else f"stuck on an unknown screen for {RESTART_AFTER}s"
+                    say(f"     ! Restarting the game ({why})", Fore.YELLOW)
+                    restart_game()
+                    restarts += 1
+                    stuck_since = unknown_since = None
+                    deployed, ended_at, skips = False, 0, 0  # a battle in progress is lost
+                    loop_start = time.time()
+                    continue
                 unknown_since = unknown_since or time.time()
                 if deployed and not ending and time.time() - unknown_since > 3:
                     # mid-battle the button reads "Surrender", so it may not match "battle": retry the end tap
@@ -587,7 +641,8 @@ def run():
                     say(f"     ! unknown screen for {UNKNOWN_SAVE_AFTER}s, saved {path}", Fore.YELLOW)
                     unknown_since = None
                 continue
-            unknown_since = None
+            unknown_since = stuck_since = None
+            restarts = 0
 
             if name == "battle" and ending:
                 continue
@@ -616,7 +671,7 @@ def run():
                         continue
                 note = f" (skipped {skips} bases{', attacking anyway' if skips >= MAX_SKIPS else ''})" if skips else ""
                 say(f"     Attack started{note}")
-                skips = 0
+                attack_skips, skips = skips, 0
                 attack()
                 deployed = True
 
@@ -626,6 +681,8 @@ def run():
                 d = time.time() - loop_start
                 done += 1
                 total = {k: total[k] + loot[k] for k in total}
+                log_attack([datetime.now().strftime("%Y-%m-%d %H:%M:%S"), round(d, 1),
+                            *got.values(), *bonus.values(), attack_skips])
                 say("     Battle ended")
                 say(f"     Done in {d:.1f}s", Fore.GREEN)
                 say(loot_line("Loot", got, "+"))
