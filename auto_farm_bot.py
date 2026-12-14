@@ -234,9 +234,18 @@ def log_attack(when, enemy, seconds, loot, skipped, path=None):
 
 
 def run_helper(name):
+    """Run a tap script; keeps reading the damage meanwhile. Returns the damage % (and stops the
+    script) if end_on_damage's target is reached while it runs, else None."""
     # helpers call plain "adb"; put this folder first on PATH so they find our adb.exe
     env = {**os.environ, "PATH": HERE + os.pathsep + os.environ.get("PATH", "")}
-    subprocess.run([sys.executable, os.path.join(HERE, name)], cwd=HERE, env=env, stdin=subprocess.DEVNULL)
+    proc = subprocess.Popen([sys.executable, os.path.join(HERE, name)], cwd=HERE, env=env, stdin=subprocess.DEVNULL)
+    while proc.poll() is None:
+        if damage := damage_reached(screenshot()):
+            proc.kill()
+            proc.wait()
+            return damage
+        time.sleep(0.1)  # next read on a newer frame, so two reads in a row aren't the same frame
+    return None
 
 
 #///////////////////////////////////# LIVE SCREEN (scrcpy video stream, no window)
@@ -386,24 +395,40 @@ def attack():
     global _damage_hits
     _damage_hits = 0
     tap(671, 1328)            # slot 1
-    run_helper("rapid_taps.py")
+    if damage := run_helper("rapid_taps.py"):
+        return damage
     tap(864, 1302)            # slot 2
-    run_helper("rapid_taps2.py")
+    if damage := run_helper("rapid_taps2.py"):
+        return damage
 
-    run_helper("heroes.py")
+    if damage := run_helper("heroes.py"):
+        return damage
     time.sleep(1)
 
     tap(1816, 1307)           # slot 7 spell
     time.sleep(0.5)
-    run_helper("spell.py")
+    if damage := run_helper("spell.py"):
+        return damage
     tap(3016, 900)            # 4x speed
 
     if PICK_REWARD and (damage := pick_reward()):
         return damage
     if damage := sleep_watching(4):  # in-battle timing: let troops reach the base
         return damage
-    run_helper("abilities.py")
-    return sleep_watching(8)
+    return run_helper("abilities.py") or sleep_watching(8)
+
+
+def end_battle_now(templates):
+    """End the battle right away: tap End Battle / Surrender, then Okay as soon as the popup shows,
+    skipping the usual settle waits (at 4x speed every second adds damage). False if the popup never showed."""
+    tap(*SCREENS["battle"][0])  # same spot reads "Surrender" below 50% damage
+    end = time.time() + 3
+    while time.time() < end:
+        img = screenshot()
+        if img is not None and detect(img, templates) == "end_confirm":
+            tap(*SCREENS["end_confirm"][0])
+            return True
+    return False
 
 
 DAMAGE_AREA = (2860, 1040, 3060, 1115)  # x0, y0, x1, y1 of the "Overall Damage" number (bottom right in battle)
@@ -847,6 +872,9 @@ def run():
                 attack_skips, skips = skips, 0
                 ended_at_damage = attack()
                 deployed = True
+                if ended_at_damage and end_battle_now(templates):
+                    ended_at = time.time()  # Okay is tapped: don't tap End Battle again while the screen changes
+                    continue
 
             if name == "results":
                 got, bonus = read_loot()

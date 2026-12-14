@@ -1,3 +1,4 @@
+import time
 """Offline check of auto_farm_bot's screen recognition: python test_auto_farm_bot.py"""
 import os
 import tempfile
@@ -144,3 +145,18 @@ auto_farm_bot.END_ON_DAMAGE = False
 assert auto_farm_bot.damage_reached(battle) is None  # off: never ends early
 (auto_farm_bot.overall_damage, auto_farm_bot.END_ON_DAMAGE, auto_farm_bot.END_AT_DAMAGE, auto_farm_bot.SCREENS_DIR) = saved
 print("end on damage ok")
+
+# run_helper keeps reading the damage while a tap script runs, and stops the script once the target is reached
+saved = (auto_farm_bot.damage_reached, auto_farm_bot.HERE, auto_farm_bot.screenshot)
+auto_farm_bot.HERE = tempfile.mkdtemp()
+auto_farm_bot.screenshot = lambda: None
+open(os.path.join(auto_farm_bot.HERE, "slow.py"), "w").write("import time; time.sleep(30)")
+open(os.path.join(auto_farm_bot.HERE, "quick.py"), "w").write("")
+reads = iter([None, None, 41])
+auto_farm_bot.damage_reached = lambda img: next(reads, None)
+t = time.time()
+assert auto_farm_bot.run_helper("slow.py") == 41 and time.time() - t < 5
+auto_farm_bot.damage_reached = lambda img: None
+assert auto_farm_bot.run_helper("quick.py") is None
+auto_farm_bot.damage_reached, auto_farm_bot.HERE, auto_farm_bot.screenshot = saved
+print("damage during helpers ok")
