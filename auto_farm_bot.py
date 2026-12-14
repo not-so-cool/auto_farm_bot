@@ -78,6 +78,11 @@ MIN_GOLD = 0
 MIN_ELIXIR = 0
 MIN_DARK = 2_000
 MAX_SKIPS = 15
+END_WHEN_LOOTED = False
+END_AT_PERCENT = 80
+ABILITIES_AT = 4   # seconds after the reward pick (or deploy) to use hero abilities, as in attack()
+LOOT_STALL = 8     # end_when_looted: also end once the loot hasn't gone down for this long (troops dead or stuck)
+MAX_BATTLE = 120   # end_when_looted: end the battle after this long no matter what
 
 SETTINGS_FILE = os.path.join(HERE, "settings.ini")
 _settings_mtime = None
@@ -87,6 +92,7 @@ def load_settings(path=None):
     """Re-read settings.ini if it changed since the last read. True if new settings were applied;
     a broken file is reported and the previous settings are kept."""
     global _settings_mtime, PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS
+    global END_WHEN_LOOTED, END_AT_PERCENT
     path = path or SETTINGS_FILE
     try:
         mtime = os.path.getmtime(path)
@@ -106,10 +112,16 @@ def load_settings(path=None):
             raise ValueError("loot_rule must be all or any")
         if min(new[3:]) < 0:
             raise ValueError("numbers can't be negative")
+        # newer settings: older settings.ini files don't have them yet
+        end_new = (cfg.getboolean("auto_farm_bot", "end_when_looted", fallback=False),
+                   int(cfg.get("auto_farm_bot", "end_at_percent", fallback="80").strip().rstrip("%")))
+        if not 1 <= end_new[1] <= 100:
+            raise ValueError("end_at_percent must be 1-100")
     except (ValueError, configparser.Error) as e:
         say(f"     ! settings.ini not applied ({e}), keeping the previous settings", Fore.YELLOW)
         return False
     PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS = new
+    END_WHEN_LOOTED, END_AT_PERCENT = end_new
     return True
 
 NEXT_TAP = (2840, 1000)                      # Next button on the scouting screen
@@ -371,7 +383,8 @@ def wait_until_left(name, templates, timeout=5):
 
 #///////////////////////////////////# ATTACK (same taps and in-battle timings as bot.py)
 
-def attack():
+def attack(start_loot=None):
+    """Deploy the army and fight. With start_loot (end_when_looted on), returns the % of loot taken when it stopped."""
     tap(671, 1328)            # slot 1
     run_helper("rapid_taps.py")
     tap(864, 1302)            # slot 2
@@ -388,9 +401,56 @@ def attack():
     if PICK_REWARD:
         pick_reward()
 
-    sleep_watching(4)         # in-battle timing: let troops reach the base
+    if start_loot:
+        return watch_loot(start_loot)
+    sleep_watching(ABILITIES_AT)  # in-battle timing: let troops reach the base
     run_helper("abilities.py")
     sleep_watching(8)
+
+
+def looted_percent(start, left):
+    """Average % taken over the resources the base had (Available Loot goes down as storages are destroyed)."""
+    parts = [min(max((start[k] - left[k]) / start[k], 0), 1) for k in start if start[k] > 0]
+    return round(100 * sum(parts) / len(parts)) if parts else 0
+
+
+def watch_loot(start):
+    """Fight until END_AT_PERCENT of the loot is taken (two reads in a row, so one misread doesn't end it),
+    or the loot stops going down for LOOT_STALL seconds, or MAX_BATTLE runs out. Abilities go at the usual time.
+    Returns the % taken."""
+    t0 = time.time()
+    abilities = False
+    taken = best = 0
+    last_change = time.time()
+    hits = 0
+    while time.time() - t0 < MAX_BATTLE:
+        check_keys()
+        if not abilities and time.time() - t0 >= ABILITIES_AT:
+            run_helper("abilities.py")
+            abilities = True
+            last_change = time.time()  # the stall clock starts once abilities are out
+        img = screenshot()
+        if img is None:
+            continue
+        if reward_visible(img):
+            take_reward()
+            continue
+        left = available_loot(img)
+        if left is None:  # no loot shown: the battle ended by itself, or a popup is in the way
+            hits = 0
+            if time.time() - last_change > LOOT_STALL:
+                return best
+            time.sleep(0.3)
+            continue
+        taken = looted_percent(start, left)
+        if taken > best:
+            best, last_change = taken, time.time()
+        hits = hits + 1 if taken >= END_AT_PERCENT else 0
+        if hits >= 2 or (abilities and time.time() - last_change > LOOT_STALL):
+            cv2.imwrite(os.path.join(SCREENS_DIR, "last_end.png"), img)  # to check the decision by eye
+            return taken
+        time.sleep(0.3)
+    return best
 
 
 def reward_score(img, tpl):
@@ -487,7 +547,6 @@ def read_row(roi, threshold, max_gap=60):
 
 def available_loot(img):
     """"Available Loot" on the scouting screen; None until it shows. The digits are tinted, hence 205."""
-    cv2.imwrite(os.path.join(SCREENS_DIR, "last_scout.png"), img)  # to check a skip decision by eye
     v = {k: read_row(img[y - 30:y + 30, AVAIL_X[0]:AVAIL_X[1]], 205) for k, y in AVAIL_ROWS.items()}
     return v if any(v.values()) else None
 
@@ -687,6 +746,10 @@ def show_settings():
             f"{DIM}(max {MAX_SKIPS} skips){RESET}")
     else:
         say(f"  Skip bases      {Fore.RED}OFF")
+    if END_WHEN_LOOTED:
+        say(f"  End battle      {Fore.GREEN}ON{RESET}  when {END_AT_PERCENT}% of the loot is taken")
+    else:
+        say(f"  End battle      {Fore.RED}OFF{RESET}  {DIM}(fixed timing){RESET}")
 
 
 def run():
@@ -713,6 +776,7 @@ def run():
     stuck_since = None        # unknown screens in a row; not reset by the End Battle retries
     restarts = 0              # game restarts since the last known screen
     attack_skips = 0
+    taken = None              # % of loot taken when the battle was ended (end_when_looted)
     total = {k: 0 for k in LOOT_ROWS}
     done = 0
     skips = 0                 # Nexts in a row for the current search
@@ -778,8 +842,12 @@ def run():
                 ended_at = time.time()
 
             if name == "battle" and not deployed:
-                if SKIP_POOR_BASES and skips < MAX_SKIPS:
+                skipping = SKIP_POOR_BASES and skips < MAX_SKIPS
+                avail = None
+                if skipping or END_WHEN_LOOTED:
                     avail = read_stable(available_loot, 3)  # stable read waits out the clearing clouds
+                    cv2.imwrite(os.path.join(SCREENS_DIR, "last_scout.png"), screenshot())  # to check a reading by eye
+                if skipping:
                     if avail and not worth_attacking(avail):
                         cost = next_cost(screenshot())  # fresh frame: clouds are gone by now
                         tap(*NEXT_TAP)
@@ -791,7 +859,7 @@ def run():
                 note = f" (skipped {skips} bases{', attacking anyway' if skips >= MAX_SKIPS else ''})" if skips else ""
                 say(f"     Attack started{note}")
                 attack_skips, skips = skips, 0
-                attack()
+                taken = attack(avail if END_WHEN_LOOTED else None)
                 deployed = True
 
             if name == "results":
@@ -802,7 +870,7 @@ def run():
                 done += 1
                 total = {k: total[k] + loot[k] for k in total}
                 log_attack(datetime.now(), enemy, round(d), loot, attack_skips)
-                say("     Battle ended")
+                say("     Battle ended" + (f" ({taken}% of loot taken)" if taken is not None else ""))
                 say(f"     Done in {d:.1f}s", Fore.GREEN)
                 say(loot_line("Loot", got, "+"))
                 if any(bonus.values()):
@@ -812,6 +880,7 @@ def run():
                 deployed = False
                 ended_at = 0
                 header_shown = False
+                taken = None
                 loop_start = time.time()
 
             tap(*SCREENS[name][0])

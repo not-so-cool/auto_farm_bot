@@ -19,6 +19,7 @@ The bot watches the phone's screen in real time and recognises which game screen
 - **Works over USB or Wi-Fi** (wireless ADB).
 - **Pick a Reward**: picks the in-game "Pick a Reward!" event rewards at 30% and 60% damage (can be turned off).
 - **Skip poor bases** (optional): reads the enemy's Available Loot and taps *Next* until a base meets your minimums.
+- **End battle when looted** (optional): watches the enemy's remaining loot during the battle and ends it once a set % is taken (default 80%), or when the loot stops going down for 8 s, instead of after a fixed time.
 - **Loot tracking**: reads each attack's loot and league bonus from the results screen (built-in digit recognition, no OCR library needed), and prints a session summary when you stop.
 - **Auto-recovery**: if the game crashes or closes, the bot starts it again; if it is stuck on an unknown screen (a popup, "Connection lost"…) for 90 s, it restarts the game. After 3 restarts in a row without success it stops.
 - **Loot log**: every attack is added as a row to `loot_log.xlsx` (date, time, enemy name, duration, gold, elixir and dark gained including the league bonus, bases skipped), with numbers spaced like in the game (`1 307 384`) and a running Total row, ready to open in Excel or Google Sheets.
@@ -205,6 +206,8 @@ min_gold = 0            ; 0 = ignore this resource
 min_elixir = 0
 min_dark = 8,000
 max_skips = 15          ; after this many Nexts in a row, attack anyway
+end_when_looted = on    ; end the battle once end_at_percent of the loot is taken (off = fixed timing)
+end_at_percent = 80
 ```
 
 If a value is invalid, the bot prints a warning and keeps the previous settings.

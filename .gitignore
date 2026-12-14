@@ -11,6 +11,7 @@ scrcpy-server
 # Written by the bot while it runs
 screens/last_results.png
 screens/last_scout.png
+screens/last_end.png
 unknown_*.png
 screens/unknown_*.png
 
@@ -23,3 +24,6 @@ screens/home.png
 # Your attack history
 loot_log.csv
 loot_log.xlsx
+
+# Excel lock files (exist while a file is open in Excel)
+~$*
