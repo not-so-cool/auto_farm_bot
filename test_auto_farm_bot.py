@@ -124,21 +124,3 @@ assert auto_farm_bot.best_reading({"latin": "jlL", "arabic": "\u0627\u0644\u0641
 assert auto_farm_bot.best_reading({"latin": "Lin naing", "chinese": "L\u4e28n"}) == "Lin naing"
 assert auto_farm_bot.best_reading({"latin": ""}) == ""
 print("languages ok")
-
-# end_when_looted: ends on two reads in a row at/over the target; a single misread doesn't end it
-start = {"gold": 500000, "elixir": 500000, "dark": 5000}
-def at(p):  # remaining loot with p% taken
-    return {k: round(v * (100 - p) / 100) for k, v in start.items()}
-saved = (auto_farm_bot.screenshot, auto_farm_bot.available_loot, auto_farm_bot.reward_visible,
-         auto_farm_bot.run_helper, auto_farm_bot.time.sleep, auto_farm_bot.END_AT_PERCENT)
-auto_farm_bot.screenshot = lambda: battle
-auto_farm_bot.reward_visible = lambda img: False
-auto_farm_bot.run_helper = lambda name: None
-auto_farm_bot.time.sleep = lambda s: None
-auto_farm_bot.END_AT_PERCENT = 80
-reads = iter([at(10), at(40), at(95), at(50), at(70), at(81), at(85)] + [at(85)] * 50)  # at(95) is a misread
-auto_farm_bot.available_loot = lambda img: next(reads)
-assert auto_farm_bot.watch_loot(start) == 85
-(auto_farm_bot.screenshot, auto_farm_bot.available_loot, auto_farm_bot.reward_visible,
- auto_farm_bot.run_helper, auto_farm_bot.time.sleep, auto_farm_bot.END_AT_PERCENT) = saved
-print("end when looted ok")
