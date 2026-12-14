@@ -1,3 +1,4 @@
+from openpyxl import load_workbook
 import time
 """Offline check of auto_farm_bot's screen recognition: python test_auto_farm_bot.py"""
 import os
@@ -160,3 +161,17 @@ auto_farm_bot.damage_reached = lambda img: None
 assert auto_farm_bot.run_helper("quick.py") is None
 auto_farm_bot.damage_reached, auto_farm_bot.HERE, auto_farm_bot.screenshot = saved
 print("damage during helpers ok")
+
+# sessions alternate shading: a new run starts with the opposite of the log's last row
+d = tempfile.mkdtemp(); path = os.path.join(d, "s.xlsx"); g = {"gold": 1, "elixir": 1, "dark": 1}
+auto_farm_bot._unsaved_rows.clear()
+for run in range(3):
+    auto_farm_bot._shade_session = None  # a new run of the bot
+    for _ in range(2):
+        auto_farm_bot.log_attack(datetime(2026, 1, 1, 10), "x", 40, g, 0, path)
+ws = load_workbook(path).active
+shaded = [ws.cell(r, 1).fill.fgColor.rgb == auto_farm_bot.SESSION_SHADE for r in range(2, 8)]
+assert shaded == [False, False, True, True, False, False], shaded
+assert ws.cell(8, 1).value == "Total"
+auto_farm_bot._shade_session = None
+print("session shading ok")

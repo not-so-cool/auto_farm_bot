@@ -177,6 +177,8 @@ def restart_game():
 
 
 _unsaved_rows = []  # attacks kept while loot_log.xlsx can't be saved (e.g. open in Excel)
+SESSION_SHADE = "FFE7E6E6"  # every other session's rows get this fill, so sessions are easy to tell apart
+_shade_session = None  # this run's rows shaded? Decided at the first save: the opposite of the last row
 
 # numbers with spaces like in game (1 307 384), whatever the Windows region setting
 SPACED = r"[>=1000000]#\ ###\ ###\ ###;[>=1000]#\ ###;0"
@@ -212,12 +214,17 @@ def log_attack(when, enemy, seconds, loot, skipped, path=None):
     try:
         wb = load_workbook(path) if os.path.exists(path) else _new_log()
         ws = wb.active
+        global _shade_session
         if ws.cell(ws.max_row, 1).value == "Total":
             ws.delete_rows(ws.max_row)
+        if _shade_session is None:
+            _shade_session = ws.max_row > 1 and ws.cell(ws.max_row, 1).fill.fgColor.rgb != SESSION_SHADE
         for row in _unsaved_rows:
             ws.append(row)
             for i, (_, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
                 ws.cell(ws.max_row, i).number_format = fmt
+                if _shade_session:
+                    ws.cell(ws.max_row, i).fill = PatternFill("solid", fgColor=SESSION_SHADE)
         last = ws.max_row
         ws.append(["Total"] + [None if head in ("Time", "Enemy") else f"=SUM({get_column_letter(i)}2:{get_column_letter(i)}{last})"
                                for i, (head, *_) in enumerate(LOG_COLUMNS[1:], 2)])
