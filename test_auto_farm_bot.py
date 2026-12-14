@@ -101,10 +101,10 @@ from openpyxl import load_workbook
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "loot_log.xlsx")
     g = {"gold": 1, "elixir": 2, "dark": 3}
-    auto_farm_bot.log_attack(datetime(2026, 1, 1, 10), 40, g, g, 0, path)
-    auto_farm_bot.log_attack(datetime(2026, 1, 1, 11), 41, g, g, 2, os.path.join(d, "missing_dir", "x.xlsx"))  # fails
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 10), 40, g, 0, path)
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 11), 41, g, 2, os.path.join(d, "missing_dir", "x.xlsx"))  # fails
     assert len(auto_farm_bot._unsaved_rows) == 1
-    auto_farm_bot.log_attack(datetime(2026, 1, 1, 12), 42, g, g, 0, path)
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 12), 42, g, 0, path)
     rows = list(load_workbook(path).active.iter_rows(values_only=True))
     assert rows[0][0] == "Date" and [r[1].hour for r in rows[1:4]] == [10, 11, 12], rows
     assert rows[4][0] == "Total" and rows[4][3] == "=SUM(D2:D4)" and len(rows) == 5, rows

@@ -163,7 +163,6 @@ _unsaved_rows = []  # attacks kept while loot_log.xlsx can't be saved (e.g. open
 LOG_COLUMNS = [
     ("Date", 12, "yyyy-mm-dd", "D9D9D9"), ("Time", 10, "hh:mm:ss", "D9D9D9"), ("Duration", 10, "m:ss", "D9D9D9"),
     ("Gold", 13, "#,##0", "FFE699"), ("Elixir", 13, "#,##0", "F4B6E4"), ("Dark", 11, "#,##0", "B4C6E7"),
-    ("Bonus gold", 13, "#,##0", "FFE699"), ("Bonus elixir", 13, "#,##0", "F4B6E4"), ("Bonus dark", 11, "#,##0", "B4C6E7"),
     ("Bases skipped", 14, "0", "D9D9D9"),
 ]
 
@@ -183,11 +182,11 @@ def _new_log():
     return wb
 
 
-def log_attack(when, seconds, loot, bonus, skipped, path=None):
-    """Add one attack to loot_log.xlsx, above the Total row."""
+def log_attack(when, seconds, loot, skipped, path=None):
+    """Add one attack (loot + league bonus) to loot_log.xlsx, above the Total row."""
     path = path or LOG_FILE
     _unsaved_rows.append([when.date(), when.time().replace(microsecond=0), seconds / 86400,
-                          *(loot[k] for k in LOOT_ROWS), *(bonus[k] for k in LOOT_ROWS), skipped])
+                          *(loot[k] for k in LOOT_ROWS), skipped])
     try:
         wb = load_workbook(path) if os.path.exists(path) else _new_log()
         ws = wb.active
@@ -718,7 +717,7 @@ def run():
                 d = time.time() - loop_start
                 done += 1
                 total = {k: total[k] + loot[k] for k in total}
-                log_attack(datetime.now(), round(d), got, bonus, attack_skips)
+                log_attack(datetime.now(), round(d), loot, attack_skips)
                 say("     Battle ended")
                 say(f"     Done in {d:.1f}s", Fore.GREEN)
                 say(loot_line("Loot", got, "+"))

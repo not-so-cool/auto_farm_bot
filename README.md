@@ -21,7 +21,7 @@ The bot watches the phone's screen in real time and recognises which game screen
 - **Skip poor bases** (optional): reads the enemy's Available Loot and taps *Next* until a base meets your minimums.
 - **Loot tracking**: reads each attack's loot and league bonus from the results screen (built-in digit recognition, no OCR library needed), and prints a session summary when you stop.
 - **Auto-recovery**: if the game crashes or closes, the bot starts it again; if it is stuck on an unknown screen (a popup, "Connection lost"…) for 90 s, it restarts the game. After 3 restarts in a row without success it stops.
-- **Loot log**: every attack is added as a row to `loot_log.xlsx` (date, time, duration, loot, league bonus, bases skipped) with a running Total row, ready to open in Excel or Google Sheets.
+- **Loot log**: every attack is added as a row to `loot_log.xlsx` (date, time, duration, gold, elixir and dark gained including the league bonus, bases skipped) with a running Total row, ready to open in Excel or Google Sheets.
 - **Live settings**: edit `settings.ini` while the bot runs; changes apply without a restart.
 - **Keyboard control**: `S` = stop after the current attack, `Q` = quit now.
 
