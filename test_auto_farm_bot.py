@@ -101,12 +101,20 @@ from openpyxl import load_workbook
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "loot_log.xlsx")
     g = {"gold": 1, "elixir": 2, "dark": 3}
-    auto_farm_bot.log_attack(datetime(2026, 1, 1, 10), 40, g, 0, path)
-    auto_farm_bot.log_attack(datetime(2026, 1, 1, 11), 41, g, 2, os.path.join(d, "missing_dir", "x.xlsx"))  # fails
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 10), "bellcell", 40, g, 0, path)
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 11), "", 41, g, 2, os.path.join(d, "missing_dir", "x.xlsx"))  # fails
     assert len(auto_farm_bot._unsaved_rows) == 1
-    auto_farm_bot.log_attack(datetime(2026, 1, 1, 12), 42, g, 0, path)
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 12), "x", 42, g, 0, path)
     rows = list(load_workbook(path).active.iter_rows(values_only=True))
     assert rows[0][0] == "Date" and [r[1].hour for r in rows[1:4]] == [10, 11, 12], rows
-    assert rows[4][0] == "Total" and rows[4][3] == "=SUM(D2:D4)" and len(rows) == 5, rows
+    assert rows[1][2] == "bellcell" and rows[4][0] == "Total" and rows[4][4] == "=SUM(E2:E4)" and len(rows) == 5, rows
     assert not auto_farm_bot._unsaved_rows
 print("log ok")
+
+# enemy name OCR (Windows OCR; skipped if it isn't installed)
+if auto_farm_bot._ocr is not None and results is not None:
+    assert auto_farm_bot.read_name(results) == "bellcell", auto_farm_bot.read_name(results)
+    empty_bonus = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "results_empty_bonus.png"), cv2.IMREAD_GRAYSCALE)
+    assert auto_farm_bot.read_name(empty_bonus) == "tomen", auto_farm_bot.read_name(empty_bonus)
+    assert [auto_farm_bot._fix_case(w) for w in ["waRRiOR$", "$daRk", "AS", "bellcell"]] == ["warrior$", "$dark", "AS", "bellcell"]
+    print("name ok")

@@ -9,10 +9,12 @@ the game is on, and taps that screen's button.
   python auto_farm_bot.py check            # live view of what the bot thinks it sees (for tuning)
   python auto_farm_bot.py                  # run the bot  (S = stop after this attack, Q = quit now)
 """
+import asyncio
 import atexit
 import configparser
 import msvcrt
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -26,6 +28,13 @@ import numpy as np
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+try:  # Windows' built-in OCR, for enemy names; the bot works without it (names are left blank)
+    from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.media.ocr import OcrEngine
+    from winrt.windows.storage.streams import DataWriter
+    _ocr = OcrEngine.try_create_from_user_profile_languages()
+except ImportError:
+    _ocr = None
 from colorama import Fore, Style, just_fix_windows_console
 
 just_fix_windows_console()
@@ -159,10 +168,13 @@ def restart_game():
 
 _unsaved_rows = []  # attacks kept while loot_log.xlsx can't be saved (e.g. open in Excel)
 
+# numbers with spaces like in game (1 307 384), whatever the Windows region setting
+SPACED = r"[>=1000000]#\ ###\ ###\ ###;[>=1000]#\ ###;0"
 # header, column width, number format, header colour
 LOG_COLUMNS = [
-    ("Date", 12, "yyyy-mm-dd", "D9D9D9"), ("Time", 10, "hh:mm:ss", "D9D9D9"), ("Duration", 10, "m:ss", "D9D9D9"),
-    ("Gold", 13, "#,##0", "FFE699"), ("Elixir", 13, "#,##0", "F4B6E4"), ("Dark", 11, "#,##0", "B4C6E7"),
+    ("Date", 12, "yyyy-mm-dd", "D9D9D9"), ("Time", 10, "hh:mm:ss", "D9D9D9"), ("Enemy", 20, "@", "D9D9D9"),
+    ("Duration", 10, "m:ss", "D9D9D9"),
+    ("Gold", 13, SPACED, "FFE699"), ("Elixir", 13, SPACED, "F4B6E4"), ("Dark", 11, SPACED, "B4C6E7"),
     ("Bases skipped", 14, "0", "D9D9D9"),
 ]
 
@@ -182,10 +194,10 @@ def _new_log():
     return wb
 
 
-def log_attack(when, seconds, loot, skipped, path=None):
+def log_attack(when, enemy, seconds, loot, skipped, path=None):
     """Add one attack (loot + league bonus) to loot_log.xlsx, above the Total row."""
     path = path or LOG_FILE
-    _unsaved_rows.append([when.date(), when.time().replace(microsecond=0), seconds / 86400,
+    _unsaved_rows.append([when.date(), when.time().replace(microsecond=0), enemy, seconds / 86400,
                           *(loot[k] for k in LOOT_ROWS), skipped])
     try:
         wb = load_workbook(path) if os.path.exists(path) else _new_log()
@@ -197,12 +209,12 @@ def log_attack(when, seconds, loot, skipped, path=None):
             for i, (_, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
                 ws.cell(ws.max_row, i).number_format = fmt
         last = ws.max_row
-        ws.append(["Total", None] + [f"=SUM({get_column_letter(i)}2:{get_column_letter(i)}{last})"
-                                     for i in range(3, len(LOG_COLUMNS) + 1)])
-        for i, (_, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
+        ws.append(["Total"] + [None if head in ("Time", "Enemy") else f"=SUM({get_column_letter(i)}2:{get_column_letter(i)}{last})"
+                               for i, (head, *_) in enumerate(LOG_COLUMNS[1:], 2)])
+        for i, (head, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
             cell = ws.cell(last + 1, i)
             cell.font = Font(bold=True)
-            cell.number_format = "[h]:mm:ss" if i == 3 else fmt
+            cell.number_format = "[h]:mm:ss" if head == "Duration" else fmt
         wb.save(path)
         _unsaved_rows.clear()
     except Exception as e:  # locked by Excel, or a damaged file: keep the rows, never overwrite
@@ -531,6 +543,46 @@ def read_stable(reader, timeout):
     return last
 
 
+NAME_AREA = (260, 20, 1000, 88)  # x0, y0, x1, y1 of the enemy's name on the results screen (clan name is below)
+
+
+def read_name(img):
+    """Enemy player name from the results screen, "" if it can't be read.
+    shortcut: the game font makes OCR mix up some letters (o/0, case); fine for a log, not for exact matching."""
+    if _ocr is None:
+        return ""
+    x0, y0, x1, y1 = NAME_AREA
+    text = 255 - cv2.threshold(img[y0:y1, x0:x1], 180, 255, cv2.THRESH_BINARY)[1]  # black letters on white
+    bgra = cv2.cvtColor(cv2.copyMakeBorder(text, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255), cv2.COLOR_GRAY2BGRA)
+    writer = DataWriter()
+    writer.write_bytes(bgra.tobytes())
+    bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8,
+                                                    bgra.shape[1], bgra.shape[0])
+
+    async def recognize():
+        return await _ocr.recognize_async(bitmap)
+    try:
+        lines = asyncio.run(recognize()).lines
+    except Exception:
+        return ""
+    name = lines[0].text if lines else ""
+    name = re.sub(r"(?<=[A-Za-z])0(?=[A-Za-z])", "o", name)  # "t0men" -> "tomen"
+    return " ".join(_fix_case(w) for w in name.split())
+
+
+def _fix_case(word):
+    """The game font draws some lowercase letters (r, m, n) as small capitals, so OCR returns "waRRiOR".
+    In a word that has lowercase letters, keep its first letter and lowercase the rest; leave all-caps words alone.
+    shortcut: real capitals inside a word ("TanSar") are lowered too."""
+    if not any(c.islower() for c in word):
+        return word
+    out, seen = [], False
+    for c in word:
+        out.append(c.lower() if seen and c.isalpha() else c)
+        seen = seen or c.isalpha()
+    return "".join(out)
+
+
 def read_loot(timeout=6):
     """(loot, bonus) from the results screen, as {"gold", "elixir", "dark"} dicts."""
     def you_got(img):
@@ -713,11 +765,12 @@ def run():
 
             if name == "results":
                 got, bonus = read_loot()
+                enemy = read_name(screenshot())  # after the loot: the name shows up a moment after the screen
                 loot = {k: got[k] + bonus[k] for k in got}
                 d = time.time() - loop_start
                 done += 1
                 total = {k: total[k] + loot[k] for k in total}
-                log_attack(datetime.now(), round(d), loot, attack_skips)
+                log_attack(datetime.now(), enemy, round(d), loot, attack_skips)
                 say("     Battle ended")
                 say(f"     Done in {d:.1f}s", Fore.GREEN)
                 say(loot_line("Loot", got, "+"))
