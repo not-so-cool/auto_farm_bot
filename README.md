@@ -221,6 +221,7 @@ auto_farm_bot/
 ├── loot_log.xlsx           your attack history (created on the first attack, not in the repo)
 ├── requirements.txt        Python libraries
 ├── test_auto_farm_bot.py   offline tests
+├── install_ocr_languages.ps1  optional: Windows OCR languages for non-Latin enemy names
 ├── rapid_taps.py           deploy troop slot 1
 ├── rapid_taps2.py          deploy troop slot 2
 ├── heroes.py               deploy heroes
@@ -247,7 +248,7 @@ The bot taps fixed screen positions, so everything below must match your phone a
 | `more than one device` | Disconnect either USB or Wi-Fi. |
 | `Could not start the scrcpy video stream` | Make sure `scrcpy-server` is version 3.3.1 and is in the bot folder. |
 | Bot stays on a screen and does nothing | Run `python auto_farm_bot.py check` to see the match scores. After 30 s on an unknown screen the bot saves `unknown_*.png` so you can see what it was looking at. |
-| Enemy names blank or slightly wrong | Names are read with Windows OCR, which needs an OCR language installed (English comes with English Windows). The game font makes some letters ambiguous (`o`/`0`, upper/lower case), and names in other scripts (Arabic, Chinese…) need that language added in Windows Settings → Time & language → Language. |
+| Enemy names blank or slightly wrong | Names are read with Windows OCR, which needs an OCR language installed (English comes with English Windows). The game font makes some letters ambiguous (`o`/`0`, upper/lower case), and names in other alphabets need that OCR language installed: run `install_ocr_languages.ps1` (Arabic, Russian, Chinese, Japanese, Korean; asks for admin rights) or add the language in Windows Settings → Time & language → Language. The bot uses every installed OCR language and keeps the reading in the matching alphabet. |
 | `loot_log.xlsx not updated` | The file is open in Excel, which locks it. Close it; the missed rows are written after the next attack. |
 | Bot keeps restarting the game | Something the bot doesn't recognise stays on screen. Check the saved `unknown_*.png` in `screens/`. Note: if you log in on another device, the restart takes the session back from it, so stop the bot first. |
 | Loot numbers look wrong | Compare with `screens/last_results.png`, which the bot saves on every results screen. |

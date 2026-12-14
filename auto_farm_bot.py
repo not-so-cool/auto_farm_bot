@@ -30,11 +30,12 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 try:  # Windows' built-in OCR, for enemy names; the bot works without it (names are left blank)
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.globalization import Language
     from winrt.windows.media.ocr import OcrEngine
     from winrt.windows.storage.streams import DataWriter
-    _ocr = OcrEngine.try_create_from_user_profile_languages()
+    _ocr_langs = [lang.language_tag for lang in OcrEngine.available_recognizer_languages]
 except ImportError:
-    _ocr = None
+    _ocr_langs = []
 from colorama import Fore, Style, just_fix_windows_console
 
 just_fix_windows_console()
@@ -387,9 +388,9 @@ def attack():
     if PICK_REWARD:
         pick_reward()
 
-    sleep_watching(6)         # in-battle timing: let troops reach the base
+    sleep_watching(4)         # in-battle timing: let troops reach the base
     run_helper("abilities.py")
-    sleep_watching(9)
+    sleep_watching(8)
 
 
 def reward_score(img, tpl):
@@ -546,10 +547,52 @@ def read_stable(reader, timeout):
 NAME_AREA = (260, 20, 1000, 88)  # x0, y0, x1, y1 of the enemy's name on the results screen (clan name is below)
 
 
+# letters of each writing system, to tell which OCR language read a name properly
+SCRIPTS = {
+    "latin": "A-Za-z0-9\u00C0-\u024F", "arabic": "\u0600-\u06FF\u0750-\u077F", "cyrillic": "\u0400-\u04FF",
+    "greek": "\u0370-\u03FF", "japanese": "\u3040-\u30FF\u4E00-\u9FFF", "chinese": "\u4E00-\u9FFF",
+    "korean": "\uAC00-\uD7AF\u1100-\u11FF",
+}
+
+
+def _script(tag):
+    tag = tag.lower()
+    for prefixes, script in ((("ar",), "arabic"), (("ru", "uk", "bg", "sr-cyrl"), "cyrillic"), (("el",), "greek"),
+                             (("ja",), "japanese"), (("zh",), "chinese"), (("ko",), "korean")):
+        if tag.startswith(prefixes):
+            return script
+    return "latin"
+
+
+def _ocr_engines():
+    """One OCR engine per writing system installed in Windows, Latin first (it wins ties)."""
+    engines = {}
+    for tag in sorted(_ocr_langs, key=lambda t: _script(t) != "latin"):
+        if _script(tag) not in engines:
+            engine = OcrEngine.try_create_from_language(Language(tag))
+            if engine:
+                engines[_script(tag)] = engine
+    return engines
+
+
+_ocr = _ocr_engines() if _ocr_langs else {}
+
+
+def best_reading(readings):
+    """readings: {script: text}. The text with the most letters of its own engine's script, e.g. an Arabic name
+    read by the Arabic engine beats the English engine's guess at it; ties go to the first (Latin)."""
+    best, score = "", 0
+    for script, text in readings.items():
+        n = len(re.findall(f"[{SCRIPTS[script]}]", text))
+        if n > score:
+            best, score = text, n
+    return best
+
+
 def read_name(img):
-    """Enemy player name from the results screen, "" if it can't be read.
-    shortcut: the game font makes OCR mix up some letters (o/0, case); fine for a log, not for exact matching."""
-    if _ocr is None:
+    """Enemy player name from the results screen, as OCR reads it ("" if it can't be read).
+    shortcut: the game font makes OCR mix up some letters (o/0, upper/lower case); fine for a log, not for exact matching."""
+    if not _ocr:
         return ""
     x0, y0, x1, y1 = NAME_AREA
     text = 255 - cv2.threshold(img[y0:y1, x0:x1], 180, 255, cv2.THRESH_BINARY)[1]  # black letters on white
@@ -559,28 +602,16 @@ def read_name(img):
     bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8,
                                                     bgra.shape[1], bgra.shape[0])
 
-    async def recognize():
-        return await _ocr.recognize_async(bitmap)
-    try:
-        lines = asyncio.run(recognize()).lines
-    except Exception:
-        return ""
-    name = lines[0].text if lines else ""
-    name = re.sub(r"(?<=[A-Za-z])0(?=[A-Za-z])", "o", name)  # "t0men" -> "tomen"
-    return " ".join(_fix_case(w) for w in name.split())
-
-
-def _fix_case(word):
-    """The game font draws some lowercase letters (r, m, n) as small capitals, so OCR returns "waRRiOR".
-    In a word that has lowercase letters, keep its first letter and lowercase the rest; leave all-caps words alone.
-    shortcut: real capitals inside a word ("TanSar") are lowered too."""
-    if not any(c.islower() for c in word):
-        return word
-    out, seen = [], False
-    for c in word:
-        out.append(c.lower() if seen and c.isalpha() else c)
-        seen = seen or c.isalpha()
-    return "".join(out)
+    async def recognize(engine):
+        lines = (await engine.recognize_async(bitmap)).lines
+        return lines[0].text if lines else ""
+    readings = {}
+    for script, engine in _ocr.items():
+        try:
+            readings[script] = asyncio.run(recognize(engine))
+        except Exception:
+            pass
+    return best_reading(readings)
 
 
 def read_loot(timeout=6):

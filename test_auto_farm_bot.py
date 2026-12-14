@@ -112,9 +112,15 @@ with tempfile.TemporaryDirectory() as d:
 print("log ok")
 
 # enemy name OCR (Windows OCR; skipped if it isn't installed)
-if auto_farm_bot._ocr is not None and results is not None:
+if auto_farm_bot._ocr and results is not None:
     assert auto_farm_bot.read_name(results) == "bellcell", auto_farm_bot.read_name(results)
     empty_bonus = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "results_empty_bonus.png"), cv2.IMREAD_GRAYSCALE)
-    assert auto_farm_bot.read_name(empty_bonus) == "tomen", auto_farm_bot.read_name(empty_bonus)
-    assert [auto_farm_bot._fix_case(w) for w in ["waRRiOR$", "$daRk", "AS", "bellcell"]] == ["warrior$", "$dark", "AS", "bellcell"]
+    assert auto_farm_bot.read_name(empty_bonus).lower().replace("0", "o") == "tomen", auto_farm_bot.read_name(empty_bonus)
     print("name ok")
+
+# with several OCR languages, the reading in each engine's own alphabet wins; ties go to Latin
+assert auto_farm_bot.best_reading({"latin": "bellcell", "arabic": "bellcell"}) == "bellcell"
+assert auto_farm_bot.best_reading({"latin": "jlL", "arabic": "\u0627\u0644\u0641\u064a\u0635\u0631"}) == "\u0627\u0644\u0641\u064a\u0635\u0631"
+assert auto_farm_bot.best_reading({"latin": "Lin naing", "chinese": "L\u4e28n"}) == "Lin naing"
+assert auto_farm_bot.best_reading({"latin": ""}) == ""
+print("languages ok")
