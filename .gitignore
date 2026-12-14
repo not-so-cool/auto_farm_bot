@@ -11,6 +11,7 @@ scrcpy-server
 # Written by the bot while it runs
 screens/last_results.png
 screens/last_scout.png
+screens/last_end.png
 unknown_*.png
 screens/unknown_*.png
 

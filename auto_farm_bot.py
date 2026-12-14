@@ -78,6 +78,8 @@ MIN_GOLD = 0
 MIN_ELIXIR = 0
 MIN_DARK = 2_000
 MAX_SKIPS = 15
+END_ON_DAMAGE = False
+END_AT_DAMAGE = 50
 
 SETTINGS_FILE = os.path.join(HERE, "settings.ini")
 _settings_mtime = None
@@ -87,6 +89,7 @@ def load_settings(path=None):
     """Re-read settings.ini if it changed since the last read. True if new settings were applied;
     a broken file is reported and the previous settings are kept."""
     global _settings_mtime, PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS
+    global END_ON_DAMAGE, END_AT_DAMAGE
     path = path or SETTINGS_FILE
     try:
         mtime = os.path.getmtime(path)
@@ -106,10 +109,16 @@ def load_settings(path=None):
             raise ValueError("loot_rule must be all or any")
         if min(new[3:]) < 0:
             raise ValueError("numbers can't be negative")
+        # newer settings: older settings.ini files don't have them yet
+        damage = (cfg.getboolean("auto_farm_bot", "end_on_damage", fallback=False),
+                  int(cfg.get("auto_farm_bot", "end_at_damage", fallback="50").strip().rstrip("%")))
+        if not 1 <= damage[1] <= 100:
+            raise ValueError("end_at_damage must be 1-100")
     except (ValueError, configparser.Error) as e:
         say(f"     ! settings.ini not applied ({e}), keeping the previous settings", Fore.YELLOW)
         return False
     PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS = new
+    END_ON_DAMAGE, END_AT_DAMAGE = damage
     return True
 
 NEXT_TAP = (2840, 1000)                      # Next button on the scouting screen
@@ -372,6 +381,10 @@ def wait_until_left(name, templates, timeout=5):
 #///////////////////////////////////# ATTACK (same taps and in-battle timings as bot.py)
 
 def attack():
+    """Deploy the army and fight with the usual timing. With end_on_damage on, stops early once the
+    Overall Damage reaches END_AT_DAMAGE and returns that %; otherwise returns None."""
+    global _damage_hits
+    _damage_hits = 0
     tap(671, 1328)            # slot 1
     run_helper("rapid_taps.py")
     tap(864, 1302)            # slot 2
@@ -385,12 +398,40 @@ def attack():
     run_helper("spell.py")
     tap(3016, 900)            # 4x speed
 
-    if PICK_REWARD:
-        pick_reward()
-
-    sleep_watching(4)         # in-battle timing: let troops reach the base
+    if PICK_REWARD and (damage := pick_reward()):
+        return damage
+    if damage := sleep_watching(4):  # in-battle timing: let troops reach the base
+        return damage
     run_helper("abilities.py")
-    sleep_watching(8)
+    return sleep_watching(8)
+
+
+DAMAGE_AREA = (2860, 1040, 3060, 1115)  # x0, y0, x1, y1 of the "Overall Damage" number (bottom right in battle)
+_damage_hits = 0  # reads in a row at/over END_AT_DAMAGE
+
+
+def overall_damage(img):
+    """Overall Damage % in battle, None if it can't be read (e.g. dimmed behind a reward popup)."""
+    x0, y0, x1, y1 = DAMAGE_AREA
+    shapes = [b for b in white_blobs(img[y0:y1, x0:x1]) if 30 <= b[3] <= 55]
+    if len(shapes) < 2:
+        return None
+    text = "".join(classify(mask) for *_, mask in shapes[:-1])  # the last shape is the % sign
+    return int(text) if text.isdigit() and int(text) <= 100 else None
+
+
+def damage_reached(img):
+    """With end_on_damage on: the damage % once it has been read at/over END_AT_DAMAGE twice in a row
+    (so one misread doesn't end the battle), else None."""
+    global _damage_hits
+    if not END_ON_DAMAGE or img is None:
+        return None
+    damage = overall_damage(img)
+    _damage_hits = _damage_hits + 1 if damage is not None and damage >= END_AT_DAMAGE else 0
+    if _damage_hits >= 2:
+        cv2.imwrite(os.path.join(SCREENS_DIR, "last_end.png"), img)  # to check the decision by eye
+        return damage
+    return None
 
 
 def reward_score(img, tpl):
@@ -419,9 +460,13 @@ def pick_reward():
     end = time.time() + REWARD_TIMEOUT
     while time.time() < end:
         check_keys()
-        if reward_visible(screenshot()):
+        img = screenshot()
+        if reward_visible(img):
             take_reward()
-            return
+            return None
+        if damage := damage_reached(img):
+            return damage
+    return None
 
 
 def sleep_watching(seconds):
@@ -429,8 +474,12 @@ def sleep_watching(seconds):
     end = time.time() + seconds
     while time.time() < end:
         check_keys()
-        if reward_visible(screenshot()):
+        img = screenshot()
+        if reward_visible(img):
             take_reward()
+        elif damage := damage_reached(img):
+            return damage
+    return None
 
 
 #///////////////////////////////////# LOOT READING
@@ -687,6 +736,10 @@ def show_settings():
             f"{DIM}(max {MAX_SKIPS} skips){RESET}")
     else:
         say(f"  Skip bases      {Fore.RED}OFF")
+    if END_ON_DAMAGE:
+        say(f"  End battle      {Fore.GREEN}ON{RESET}  at {END_AT_DAMAGE}% damage (or the usual timing)")
+    else:
+        say(f"  End battle      {Fore.RED}OFF{RESET}  {DIM}(usual timing){RESET}")
 
 
 def run():
@@ -713,6 +766,7 @@ def run():
     stuck_since = None        # unknown screens in a row; not reset by the End Battle retries
     restarts = 0              # game restarts since the last known screen
     attack_skips = 0
+    ended_at_damage = None    # damage % when end_on_damage ended the battle early
     total = {k: 0 for k in LOOT_ROWS}
     done = 0
     skips = 0                 # Nexts in a row for the current search
@@ -791,7 +845,7 @@ def run():
                 note = f" (skipped {skips} bases{', attacking anyway' if skips >= MAX_SKIPS else ''})" if skips else ""
                 say(f"     Attack started{note}")
                 attack_skips, skips = skips, 0
-                attack()
+                ended_at_damage = attack()
                 deployed = True
 
             if name == "results":
@@ -802,7 +856,7 @@ def run():
                 done += 1
                 total = {k: total[k] + loot[k] for k in total}
                 log_attack(datetime.now(), enemy, round(d), loot, attack_skips)
-                say("     Battle ended")
+                say("     Battle ended" + (f" at {ended_at_damage}% damage" if ended_at_damage else ""))
                 say(f"     Done in {d:.1f}s", Fore.GREEN)
                 say(loot_line("Loot", got, "+"))
                 if any(bonus.values()):
@@ -812,6 +866,7 @@ def run():
                 deployed = False
                 ended_at = 0
                 header_shown = False
+                ended_at_damage = None
                 loop_start = time.time()
 
             tap(*SCREENS[name][0])

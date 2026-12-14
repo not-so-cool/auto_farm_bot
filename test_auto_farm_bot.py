@@ -124,3 +124,23 @@ assert auto_farm_bot.best_reading({"latin": "jlL", "arabic": "\u0627\u0644\u0641
 assert auto_farm_bot.best_reading({"latin": "Lin naing", "chinese": "L\u4e28n"}) == "Lin naing"
 assert auto_farm_bot.best_reading({"latin": ""}) == ""
 print("languages ok")
+
+# end_on_damage: Overall Damage read from real battle crops; ends only on two reads in a row at/over the target
+for v in (19, 51):
+    crop = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, f"damage_{v}.png"), cv2.IMREAD_GRAYSCALE)
+    frame = np.zeros((1440, 3216), np.uint8)
+    x0, y0, x1, y1 = auto_farm_bot.DAMAGE_AREA
+    frame[y0:y1, x0:x1] = crop
+    assert auto_farm_bot.overall_damage(frame) == v, (v, auto_farm_bot.overall_damage(frame))
+assert auto_farm_bot.overall_damage(np.zeros((1440, 3216), np.uint8)) is None
+saved = (auto_farm_bot.overall_damage, auto_farm_bot.END_ON_DAMAGE, auto_farm_bot.END_AT_DAMAGE, auto_farm_bot.SCREENS_DIR)
+auto_farm_bot.END_ON_DAMAGE, auto_farm_bot.END_AT_DAMAGE = True, 50
+auto_farm_bot.SCREENS_DIR = tempfile.mkdtemp()  # last_end.png goes here, not into screens/
+reads = iter([30, 60, 40, 55, 58])  # 60 alone (a misread) must not end it; 55 then 58 does
+auto_farm_bot.overall_damage = lambda img: next(reads)
+auto_farm_bot._damage_hits = 0
+assert [auto_farm_bot.damage_reached(battle) for _ in range(5)] == [None, None, None, None, 58]
+auto_farm_bot.END_ON_DAMAGE = False
+assert auto_farm_bot.damage_reached(battle) is None  # off: never ends early
+(auto_farm_bot.overall_damage, auto_farm_bot.END_ON_DAMAGE, auto_farm_bot.END_AT_DAMAGE, auto_farm_bot.SCREENS_DIR) = saved
+print("end on damage ok")
