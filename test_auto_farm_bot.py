@@ -1,5 +1,4 @@
 """Offline check of auto_farm_bot's screen recognition: python test_auto_farm_bot.py"""
-import csv
 import os
 import tempfile
 
@@ -96,15 +95,18 @@ with tempfile.TemporaryDirectory() as d:
     assert auto_farm_bot.LOOT_RULE == "all" and auto_farm_bot.MIN_GOLD == 750000  # previous values kept
 print("settings ok")
 
-# loot_log.csv: header once, rows appended; a failed write keeps the row for next time
+# loot_log.xlsx: rows added above one Total row; a failed save keeps the attack for next time
+from datetime import datetime
+from openpyxl import load_workbook
 with tempfile.TemporaryDirectory() as d:
-    path = os.path.join(d, "loot_log.csv")
-    auto_farm_bot.log_attack(["t1", 40.0, 1, 2, 3, 0, 0, 0, 0], path)
-    auto_farm_bot.log_attack(["t2", 41.0, 4, 5, 6, 7, 8, 9, 2], os.path.join(d, "missing_dir", "x.csv"))  # fails
+    path = os.path.join(d, "loot_log.xlsx")
+    g = {"gold": 1, "elixir": 2, "dark": 3}
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 10), 40, g, g, 0, path)
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 11), 41, g, g, 2, os.path.join(d, "missing_dir", "x.xlsx"))  # fails
     assert len(auto_farm_bot._unsaved_rows) == 1
-    auto_farm_bot.log_attack(["t3", 42.0, 1, 1, 1, 0, 0, 0, 0], path)
-    with open(path, newline="") as f:
-        rows = list(csv.reader(f))
-    assert rows[0] == auto_farm_bot.LOG_FIELDS and [r[0] for r in rows[1:]] == ["t1", "t2", "t3"], rows
+    auto_farm_bot.log_attack(datetime(2026, 1, 1, 12), 42, g, g, 0, path)
+    rows = list(load_workbook(path).active.iter_rows(values_only=True))
+    assert rows[0][0] == "Date" and [r[1].hour for r in rows[1:4]] == [10, 11, 12], rows
+    assert rows[4][0] == "Total" and rows[4][3] == "=SUM(D2:D4)" and len(rows) == 5, rows
     assert not auto_farm_bot._unsaved_rows
 print("log ok")

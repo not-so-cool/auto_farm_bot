@@ -21,7 +21,7 @@ The bot watches the phone's screen in real time and recognises which game screen
 - **Skip poor bases** (optional): reads the enemy's Available Loot and taps *Next* until a base meets your minimums.
 - **Loot tracking**: reads each attack's loot and league bonus from the results screen (built-in digit recognition, no OCR library needed), and prints a session summary when you stop.
 - **Auto-recovery**: if the game crashes or closes, the bot starts it again; if it is stuck on an unknown screen (a popup, "Connection lost"…) for 90 s, it restarts the game. After 3 restarts in a row without success it stops.
-- **Loot log**: every attack is added as a row to `loot_log.csv` (time, duration, loot, league bonus, bases skipped), so you can open your history in Excel or Google Sheets.
+- **Loot log**: every attack is added as a row to `loot_log.xlsx` (date, time, duration, loot, league bonus, bases skipped) with a running Total row, ready to open in Excel or Google Sheets.
 - **Live settings**: edit `settings.ini` while the bot runs; changes apply without a restart.
 - **Keyboard control**: `S` = stop after the current attack, `Q` = quit now.
 
@@ -102,6 +102,7 @@ The same coordinates are used for both seeing and tapping:
 | numpy | image arrays | `pip install numpy` |
 | av (PyAV) | decodes the phone's video stream | `pip install av` |
 | colorama | coloured console output | `pip install colorama` |
+| openpyxl | writes the Excel loot log | `pip install openpyxl` |
 | scrcpy **v3.3.1** (only `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`, `scrcpy-server`) | ADB and the screen stream | [scrcpy v3.3.1 release](https://github.com/Genymobile/scrcpy/releases/tag/v3.3.1) (download `scrcpy-win64-v3.3.1.zip`) |
 
 > The `scrcpy-server` version must be exactly **3.3.1**: it has to match `SCRCPY_VERSION` in `auto_farm_bot.py`.
@@ -216,7 +217,7 @@ auto_farm_bot/
 ├── auto_farm_bot.py        main bot: screen stream, recognition, attack loop, loot reading
 ├── run_auto_farm_bot.bat   launcher (checks the phone, then R to run again / Q to quit)
 ├── settings.ini            your settings (live reload)
-├── loot_log.csv            your attack history (created on the first attack, not in the repo)
+├── loot_log.xlsx           your attack history (created on the first attack, not in the repo)
 ├── requirements.txt        Python libraries
 ├── test_auto_farm_bot.py   offline tests
 ├── rapid_taps.py           deploy troop slot 1
@@ -245,7 +246,7 @@ The bot taps fixed screen positions, so everything below must match your phone a
 | `more than one device` | Disconnect either USB or Wi-Fi. |
 | `Could not start the scrcpy video stream` | Make sure `scrcpy-server` is version 3.3.1 and is in the bot folder. |
 | Bot stays on a screen and does nothing | Run `python auto_farm_bot.py check` to see the match scores. After 30 s on an unknown screen the bot saves `unknown_*.png` so you can see what it was looking at. |
-| `loot_log.csv not updated` | The file is open in Excel, which locks it. Close it; the missed rows are written after the next attack. |
+| `loot_log.xlsx not updated` | The file is open in Excel, which locks it. Close it; the missed rows are written after the next attack. |
 | Bot keeps restarting the game | Something the bot doesn't recognise stays on screen. Check the saved `unknown_*.png` in `screens/`. Note: if you log in on another device, the restart takes the session back from it, so stop the bot first. |
 | Loot numbers look wrong | Compare with `screens/last_results.png`, which the bot saves on every results screen. |
 

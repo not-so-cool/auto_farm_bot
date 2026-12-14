@@ -11,7 +11,6 @@ the game is on, and taps that screen's button.
 """
 import atexit
 import configparser
-import csv
 import msvcrt
 import os
 import socket
@@ -24,6 +23,9 @@ from datetime import datetime
 import av
 import cv2
 import numpy as np
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from colorama import Fore, Style, just_fix_windows_console
 
 just_fix_windows_console()
@@ -46,8 +48,7 @@ STABLE_FOR = 0.3         # a screen must hold this long before the bot acts on i
 GAME = "com.supercell.clashofclans"
 RESTART_AFTER = 90      # seconds on unknown screens before the game is restarted
 MAX_RESTARTS = 3        # restarts in a row that don't get back to a known screen, then the bot stops
-LOG_FILE = os.path.join(HERE, "loot_log.csv")  # one row per attack
-LOG_FIELDS = ["time", "seconds", "gold", "elixir", "dark", "bonus_gold", "bonus_elixir", "bonus_dark", "skipped"]
+LOG_FILE = os.path.join(HERE, "loot_log.xlsx")  # one row per attack
 END_GRACE = 5            # seconds after tapping Okay on End Battle during which the battle screen is ignored
 
 #///////////////////////////////////# PICK A REWARD (in-game event, from bot1.py)
@@ -156,23 +157,59 @@ def restart_game():
         subprocess.run([ADB, "shell", *cmd], capture_output=True, stdin=subprocess.DEVNULL)
 
 
-_unsaved_rows = []  # rows kept while loot_log.csv can't be written (e.g. open in Excel)
+_unsaved_rows = []  # attacks kept while loot_log.xlsx can't be saved (e.g. open in Excel)
+
+# header, column width, number format, header colour
+LOG_COLUMNS = [
+    ("Date", 12, "yyyy-mm-dd", "D9D9D9"), ("Time", 10, "hh:mm:ss", "D9D9D9"), ("Duration", 10, "m:ss", "D9D9D9"),
+    ("Gold", 13, "#,##0", "FFE699"), ("Elixir", 13, "#,##0", "F4B6E4"), ("Dark", 11, "#,##0", "B4C6E7"),
+    ("Bonus gold", 13, "#,##0", "FFE699"), ("Bonus elixir", 13, "#,##0", "F4B6E4"), ("Bonus dark", 11, "#,##0", "B4C6E7"),
+    ("Bases skipped", 14, "0", "D9D9D9"),
+]
 
 
-def log_attack(row, path=None):
+def _new_log():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Attacks"
+    ws.append([c[0] for c in LOG_COLUMNS])
+    for i, (_, width, _, color) in enumerate(LOG_COLUMNS, 1):
+        cell = ws.cell(1, i)
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor=color)
+        cell.alignment = Alignment(horizontal="center")
+        ws.column_dimensions[get_column_letter(i)].width = width
+    ws.freeze_panes = "A2"
+    return wb
+
+
+def log_attack(when, seconds, loot, bonus, skipped, path=None):
+    """Add one attack to loot_log.xlsx, above the Total row."""
     path = path or LOG_FILE
-    _unsaved_rows.append(row)
+    _unsaved_rows.append([when.date(), when.time().replace(microsecond=0), seconds / 86400,
+                          *(loot[k] for k in LOOT_ROWS), *(bonus[k] for k in LOOT_ROWS), skipped])
     try:
-        new = not os.path.exists(path)
-        with open(path, "a", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            if new:
-                w.writerow(LOG_FIELDS)
-            w.writerows(_unsaved_rows)
+        wb = load_workbook(path) if os.path.exists(path) else _new_log()
+        ws = wb.active
+        if ws.cell(ws.max_row, 1).value == "Total":
+            ws.delete_rows(ws.max_row)
+        for row in _unsaved_rows:
+            ws.append(row)
+            for i, (_, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
+                ws.cell(ws.max_row, i).number_format = fmt
+        last = ws.max_row
+        ws.append(["Total", None] + [f"=SUM({get_column_letter(i)}2:{get_column_letter(i)}{last})"
+                                     for i in range(3, len(LOG_COLUMNS) + 1)])
+        for i, (_, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
+            cell = ws.cell(last + 1, i)
+            cell.font = Font(bold=True)
+            cell.number_format = "[h]:mm:ss" if i == 3 else fmt
+        wb.save(path)
         _unsaved_rows.clear()
-    except OSError as e:
-        say(f"     ! loot_log.csv not updated ({e.strerror}). Close it if it's open in Excel; "
-            f"{len(_unsaved_rows)} row(s) will be added next time", Fore.YELLOW)
+    except Exception as e:  # locked by Excel, or a damaged file: keep the rows, never overwrite
+        reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e) or type(e).__name__
+        say(f"     ! loot_log.xlsx not updated ({reason}). Close it if it's open in Excel; "
+            f"{len(_unsaved_rows)} attack(s) will be added next time", Fore.YELLOW)
 
 
 def run_helper(name):
@@ -681,8 +718,7 @@ def run():
                 d = time.time() - loop_start
                 done += 1
                 total = {k: total[k] + loot[k] for k in total}
-                log_attack([datetime.now().strftime("%Y-%m-%d %H:%M:%S"), round(d, 1),
-                            *got.values(), *bonus.values(), attack_skips])
+                log_attack(datetime.now(), round(d), got, bonus, attack_skips)
                 say("     Battle ended")
                 say(f"     Done in {d:.1f}s", Fore.GREEN)
                 say(loot_line("Loot", got, "+"))
