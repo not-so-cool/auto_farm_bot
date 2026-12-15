@@ -109,7 +109,8 @@ with tempfile.TemporaryDirectory() as d:
     auto_farm_bot.log_attack(datetime(2026, 1, 1, 12), "x", 42, g, 0, path)
     rows = list(load_workbook(path).active.iter_rows(values_only=True))
     assert rows[0][0] == "Date" and [r[1].hour for r in rows[1:4]] == [10, 11, 12], rows
-    assert rows[1][2] == "bellcell" and rows[4][0] == "Total" and rows[4][4] == "=SUM(E2:E4)" and len(rows) == 5, rows
+    assert rows[1][2] == "bellcell" and rows[4][0] == "Day total" and rows[5][0] == "Total" and len(rows) == 6, rows
+    assert rows[4][4] == "=SUBTOTAL(9,E2:E4)" and rows[5][4] == "=SUBTOTAL(9,E2:E5)", rows
     assert not auto_farm_bot._unsaved_rows
 print("log ok")
 
@@ -172,7 +173,7 @@ for run in range(3):
 ws = load_workbook(path).active
 shaded = [ws.cell(r, 1).fill.fgColor.rgb == auto_farm_bot.SESSION_SHADE for r in range(2, 8)]
 assert shaded == [False, False, True, True, False, False], shaded
-assert ws.cell(8, 1).value == "Total"
+assert ws.cell(8, 1).value == "Day total" and ws.cell(9, 1).value == "Total"
 auto_farm_bot._shade_session = None
 print("session shading ok")
 
@@ -186,3 +187,16 @@ assert os.listdir(auto_farm_bot.SCREENS_DIR) == ["x.png"]
 assert cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "x.png"), 0)[0, 0] == 2
 auto_farm_bot.screenshot, auto_farm_bot.SCREENS_DIR = saved
 print("read_stable save ok")
+
+# a "Day total" row under each day; the grand Total's SUBTOTAL skips them (no double counting)
+d = tempfile.mkdtemp(); path = os.path.join(d, "days.xlsx"); g = {"gold": 1, "elixir": 1, "dark": 1}
+auto_farm_bot._unsaved_rows.clear()
+for when in (datetime(2026, 1, 1, 22), datetime(2026, 1, 1, 23), datetime(2026, 1, 2, 9), datetime(2026, 1, 3, 9), datetime(2026, 1, 3, 10)):
+    auto_farm_bot.log_attack(when, "x", 40, g, 0, path)
+col = [r[0] if isinstance(r[0], str) else r[0].day for r in load_workbook(path).active.iter_rows(min_row=2, values_only=True)]
+assert col == [1, 1, "Day total", 2, "Day total", 3, 3, "Day total", "Total"], col
+ws = load_workbook(path).active
+assert [ws.cell(r, 5).value for r in (4, 6, 9, 10)] == ["=SUBTOTAL(9,E2:E3)", "=SUBTOTAL(9,E5:E5)", "=SUBTOTAL(9,E7:E8)", "=SUBTOTAL(9,E2:E9)"]
+assert ws.cell(4, 3).value == "2 attacks"
+auto_farm_bot._shade_session = None
+print("day totals ok")

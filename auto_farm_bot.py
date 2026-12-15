@@ -177,6 +177,7 @@ def restart_game():
 
 
 _unsaved_rows = []  # attacks kept while loot_log.xlsx can't be saved (e.g. open in Excel)
+DAY_SHADE = "FFE2EFDA"  # "Day total" rows
 SESSION_SHADE = "FFE7E6E6"  # every other session's rows get this fill, so sessions are easy to tell apart
 _shade_session = None  # this run's rows shaded? Decided at the first save: the opposite of the last row
 
@@ -206,6 +207,25 @@ def _new_log():
     return wb
 
 
+def _day(v):
+    return v.date() if isinstance(v, datetime) else v  # dates read back from the file come as datetimes
+
+
+def _summary_row(ws, row, label, first, last, note=None, shade=None):
+    """Bold row of SUBTOTALs over rows first..last (Time and Enemy are left out; Enemy gets note)."""
+    ws.cell(row, 1, label)
+    for i, (head, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
+        cell = ws.cell(row, i)
+        if head == "Enemy":
+            cell.value = note
+        elif i > 1 and head != "Time":
+            col = get_column_letter(i)
+            cell.value = f"=SUBTOTAL(9,{col}{first}:{col}{last})"
+        cell.font = Font(bold=True)
+        cell.number_format = "[h]:mm:ss" if head == "Duration" else fmt
+        cell.fill = PatternFill("solid", fgColor=shade) if shade else PatternFill()
+
+
 def log_attack(when, enemy, seconds, loot, skipped, path=None):
     """Add one attack (loot + league bonus) to loot_log.xlsx, above the Total row."""
     path = path or LOG_FILE
@@ -215,8 +235,9 @@ def log_attack(when, enemy, seconds, loot, skipped, path=None):
         wb = load_workbook(path) if os.path.exists(path) else _new_log()
         ws = wb.active
         global _shade_session
-        if ws.cell(ws.max_row, 1).value == "Total":
-            ws.delete_rows(ws.max_row)
+        for r in range(ws.max_row, 1, -1):  # summary rows are rebuilt below
+            if ws.cell(r, 1).value in ("Total", "Day total"):
+                ws.delete_rows(r)
         if _shade_session is None:
             _shade_session = ws.max_row > 1 and ws.cell(ws.max_row, 1).fill.fgColor.rgb != SESSION_SHADE
         for row in _unsaved_rows:
@@ -225,13 +246,18 @@ def log_attack(when, enemy, seconds, loot, skipped, path=None):
                 ws.cell(ws.max_row, i).number_format = fmt
                 if _shade_session:
                     ws.cell(ws.max_row, i).fill = PatternFill("solid", fgColor=SESSION_SHADE)
-        last = ws.max_row
-        ws.append(["Total"] + [None if head in ("Time", "Enemy") else f"=SUM({get_column_letter(i)}2:{get_column_letter(i)}{last})"
-                               for i, (head, *_) in enumerate(LOG_COLUMNS[1:], 2)])
-        for i, (head, _, fmt, _) in enumerate(LOG_COLUMNS, 1):
-            cell = ws.cell(last + 1, i)
-            cell.font = Font(bold=True)
-            cell.number_format = "[h]:mm:ss" if head == "Duration" else fmt
+        # a "Day total" row under each day's attacks, top down: inserting a row moves the rows below
+        # but not their formulas, so each one is written only once nothing above it will move again.
+        # SUBTOTAL, not SUM: the grand Total's SUBTOTAL then skips the day totals instead of counting them twice.
+        first = 2
+        while first <= ws.max_row:
+            last = first
+            while last < ws.max_row and _day(ws.cell(last + 1, 1).value) == _day(ws.cell(first, 1).value):
+                last += 1
+            ws.insert_rows(last + 1)
+            _summary_row(ws, last + 1, "Day total", first, last, f"{last - first + 1} attacks", DAY_SHADE)
+            first = last + 2
+        _summary_row(ws, ws.max_row + 1, "Total", 2, ws.max_row)
         wb.save(path + ".tmp")  # write a copy, then swap it in: a stop mid-save can't break the log
         os.replace(path + ".tmp", path)
         _unsaved_rows.clear()
