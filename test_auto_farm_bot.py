@@ -175,3 +175,14 @@ assert shaded == [False, False, True, True, False, False], shaded
 assert ws.cell(8, 1).value == "Total"
 auto_farm_bot._shade_session = None
 print("session shading ok")
+
+# read_stable saves only the frame its result came from, once
+saved = (auto_farm_bot.screenshot, auto_farm_bot.SCREENS_DIR)
+auto_farm_bot.SCREENS_DIR = tempfile.mkdtemp()
+frames = iter([np.full((4, 4), v, np.uint8) for v in (1, 2, 2, 9)])
+auto_farm_bot.screenshot = lambda: next(frames)
+assert auto_farm_bot.read_stable(lambda img: int(img[0, 0]), 5, "x.png") == 2
+assert os.listdir(auto_farm_bot.SCREENS_DIR) == ["x.png"]
+assert cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "x.png"), 0)[0, 0] == 2
+auto_farm_bot.screenshot, auto_farm_bot.SCREENS_DIR = saved
+print("read_stable save ok")

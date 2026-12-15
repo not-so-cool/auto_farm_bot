@@ -150,7 +150,7 @@ LOOK = {
 LOOT_ROWS = {"gold": 662, "elixir": 757, "dark": 852}  # y center of each "You got" number
 LOOT_X = (1250, 1668)     # the numbers are right-aligned just left of the resource icons
 BONUS_AREA = (2050, 560, 2470, 1000)  # x0, y0, x1, y1: league bonus panel right of "You got"
-BONUS_WAIT = 4            # the bonus appears after "You got" finishes counting; give up after this long
+BONUS_WAIT = 3            # the bonus appears after "You got" finishes counting; give up after this long
 DIGITS_DIR = os.path.join(SCREENS_DIR, "digits")  # labelled digit shapes, file name starts with the digit
 DIGIT_SIZE = (20, 28)
 
@@ -232,7 +232,8 @@ def log_attack(when, enemy, seconds, loot, skipped, path=None):
             cell = ws.cell(last + 1, i)
             cell.font = Font(bold=True)
             cell.number_format = "[h]:mm:ss" if head == "Duration" else fmt
-        wb.save(path)
+        wb.save(path + ".tmp")  # write a copy, then swap it in: a stop mid-save can't break the log
+        os.replace(path + ".tmp", path)
         _unsaved_rows.clear()
     except Exception as e:  # locked by Excel, or a damaged file: keep the rows, never overwrite
         reason = e.strerror if isinstance(e, OSError) and e.strerror else str(e) or type(e).__name__
@@ -568,7 +569,6 @@ def read_row(roi, threshold, max_gap=60):
 
 def available_loot(img):
     """"Available Loot" on the scouting screen; None until it shows. The digits are tinted, hence 205."""
-    cv2.imwrite(os.path.join(SCREENS_DIR, "last_scout.png"), img)  # to check a skip decision by eye
     v = {k: read_row(img[y - 30:y + 30, AVAIL_X[0]:AVAIL_X[1]], 205) for k, y in AVAIL_ROWS.items()}
     return v if any(v.values()) else None
 
@@ -609,19 +609,21 @@ def read_bonus(img):
     return values
 
 
-def read_stable(reader, timeout):
-    """Keep reading until two reads 0.4 s apart agree (the numbers count up on screen)."""
-    last, end = None, time.time() + timeout
+def read_stable(reader, timeout, save=None):
+    """Keep reading until two reads 0.4 s apart agree (the numbers count up on screen).
+    save: file name in screens/ for the frame the result came from, to check the reading by eye."""
+    last, frame, end = None, None, time.time() + timeout
     while time.time() < end:
         check_keys()
         img = screenshot()
         value = reader(img) if img is not None else None
-        if img is not None:
-            cv2.imwrite(os.path.join(SCREENS_DIR, "last_results.png"), img)  # to check a reading by eye
+        frame = img if img is not None else frame
         if value and value == last:
-            return value
+            break
         last = value
         time.sleep(0.4)
+    if save and frame is not None:
+        cv2.imwrite(os.path.join(SCREENS_DIR, save), frame)
     return last
 
 
@@ -702,7 +704,7 @@ def read_loot(timeout=6):
         return v if any(v.values()) else None
 
     loot = read_stable(you_got, timeout) or {k: 0 for k in LOOT_ROWS}
-    rows = read_stable(read_bonus, BONUS_WAIT) or []
+    rows = read_stable(read_bonus, BONUS_WAIT, "last_results.png") or []
     bonus = dict(zip(LOOT_ROWS, rows + [0] * (3 - len(rows))))
     return loot, bonus
 
@@ -865,7 +867,7 @@ def run():
 
             if name == "battle" and not deployed:
                 if SKIP_POOR_BASES and skips < MAX_SKIPS:
-                    avail = read_stable(available_loot, 3)  # stable read waits out the clearing clouds
+                    avail = read_stable(available_loot, 3, "last_scout.png")  # stable read waits out the clearing clouds
                     if avail and not worth_attacking(avail):
                         cost = next_cost(screenshot())  # fresh frame: clouds are gone by now
                         tap(*NEXT_TAP)

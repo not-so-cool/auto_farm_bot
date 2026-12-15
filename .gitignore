@@ -27,3 +27,4 @@ loot_log.xlsx
 
 # Excel lock files (exist while a file is open in Excel)
 ~$*
+*.xlsx.tmp

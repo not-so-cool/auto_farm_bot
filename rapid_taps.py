@@ -16,7 +16,7 @@ points = [
 
 cmds = []
 
-for _ in range(7):
+for _ in range(6):
     for x, y in points:
         cmds.append(f"input tap {x} {y}")
 
