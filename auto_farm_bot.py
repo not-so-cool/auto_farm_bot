@@ -411,10 +411,10 @@ def attack():
 
     if damage := run_helper("heroes.py"):
         return damage
-    time.sleep(1)
+    time.sleep(0.3)
 
     tap(1816, 1307)           # slot 7 spell
-    time.sleep(0.5)
+    time.sleep(0.2)
     if damage := run_helper("spell.py"):
         return damage
     tap(3016, 900)            # 4x speed
@@ -485,7 +485,7 @@ def take_reward():
     say("     Reward picked", Fore.CYAN)
     time.sleep(1.5)   # same delays as temp.py
     tap(*REWARD_TAP)
-    time.sleep(1.5)
+    time.sleep(1.5)   # the banner stays up ~1.5 s after the pick: shorter and it gets tapped again (measured)
 
 
 def pick_reward():
