@@ -208,3 +208,8 @@ for n in auto_farm_bot.SCREENS:
     if img is not None:
         assert auto_farm_bot.detect(img, tpl) == n, (n, auto_farm_bot.scores(img, tpl))
 print("daily bonus ok")
+
+# a loss is told apart from a win, so the bot doesn't wait for a league bonus that never comes
+for f, want in (("results_defeat", True), ("results", False), ("results_empty_bonus", False)):
+    assert auto_farm_bot.is_defeat(cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, f"{f}.png"), cv2.IMREAD_GRAYSCALE)) == want, f
+print("defeat ok")

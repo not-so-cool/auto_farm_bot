@@ -157,6 +157,7 @@ LOOT_ROWS = {"gold": 662, "elixir": 757, "dark": 852}  # y center of each "You g
 LOOT_X = (1250, 1668)     # the numbers are right-aligned just left of the resource icons
 BONUS_AREA = (2050, 560, 2470, 1000)  # x0, y0, x1, y1: league bonus panel right of "You got"
 BONUS_WAIT = 3            # the bonus appears after "You got" finishes counting; give up after this long
+DEFEAT_LOOK = (1605, 415, 320, 80)  # the "Defeat" word on the results banner (a loss gets no league bonus)
 DIGITS_DIR = os.path.join(SCREENS_DIR, "digits")  # labelled digit shapes, file name starts with the digit
 DIGIT_SIZE = (20, 28)
 
@@ -419,7 +420,7 @@ def stable_screen(templates):
     return name, img
 
 
-def wait_until_left(name, templates, timeout=5):
+def wait_until_left(name, templates, timeout=2):
     """After a tap, wait for the screen to change so the same button isn't tapped twice."""
     end = time.time() + timeout
     while time.time() < end:
@@ -729,13 +730,27 @@ def read_name(img):
     return best_reading(readings)
 
 
+_defeat = None
+
+
+def is_defeat(img):
+    """True if the results banner says Defeat."""
+    global _defeat
+    if _defeat is None:
+        _defeat = crop(cv2.imread(os.path.join(SCREENS_DIR, "defeat.png"), cv2.IMREAD_GRAYSCALE), *DEFEAT_LOOK)
+    return img is not None and float(cv2.matchTemplate(crop(img, *DEFEAT_LOOK, SEARCH_PAD), _defeat,
+                                                       cv2.TM_CCOEFF_NORMED).max()) >= MATCH_THRESHOLD
+
+
 def read_loot(timeout=6):
     """(loot, bonus) from the results screen, as {"gold", "elixir", "dark"} dicts."""
     def you_got(img):
         v = {k: read_number(img, y) for k, y in LOOT_ROWS.items()}
         return v if any(v.values()) else None
 
-    loot = read_stable(you_got, timeout) or {k: 0 for k in LOOT_ROWS}
+    loot = read_stable(you_got, timeout, "last_results.png") or {k: 0 for k in LOOT_ROWS}
+    if is_defeat(screenshot()):  # no league bonus on a loss: don't wait for one
+        return loot, {k: 0 for k in LOOT_ROWS}
     rows = read_stable(read_bonus, BONUS_WAIT, "last_results.png") or []
     bonus = dict(zip(LOOT_ROWS, rows + [0] * (3 - len(rows))))
     return loot, bonus
