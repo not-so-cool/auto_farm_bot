@@ -14,7 +14,7 @@ cmds = []
 for _ in range(1):
     for x, y in points:
         cmds.append(f"input tap {x} {y}")
-        cmds.append("sleep 0.3")
+        cmds.append("sleep 1")
 
 command = " ; ".join(cmds)
 

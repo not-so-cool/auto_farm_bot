@@ -11,13 +11,12 @@ points = [
 (2958,658),
 (2521,322),
 (1020,77),
-(900,1150),
 (2136,40)
 ]
 
 cmds = []
 
-for _ in range(6):
+for _ in range(2):
     for x, y in points:
         cmds.append(f"input tap {x} {y}")
 
