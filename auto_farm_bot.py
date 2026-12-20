@@ -473,11 +473,18 @@ def end_battle_now(templates):
 
 
 DAMAGE_AREA = (2860, 1040, 3060, 1115)  # x0, y0, x1, y1 of the "Overall Damage" number (bottom right in battle)
+DAMAGE_LABEL = (2847, 1023, 320, 44)    # the "Overall Damage" text above it: the scouting screen's Next cost sits in the same spot
+_damage_label = None
 _damage_hits = 0  # reads in a row at/over END_AT_DAMAGE
 
 
 def overall_damage(img):
     """Overall Damage % in battle, None if it can't be read (e.g. dimmed behind a reward popup)."""
+    global _damage_label
+    if _damage_label is None:
+        _damage_label = crop(cv2.imread(os.path.join(SCREENS_DIR, "damage_label.png"), cv2.IMREAD_GRAYSCALE), *DAMAGE_LABEL)
+    if cv2.matchTemplate(crop(img, *DAMAGE_LABEL, SEARCH_PAD), _damage_label, cv2.TM_CCOEFF_NORMED).max() < MATCH_THRESHOLD:
+        return None  # not in battle (e.g. the Next button's "1800" would read as 100%)
     x0, y0, x1, y1 = DAMAGE_AREA
     shapes = [b for b in white_blobs(img[y0:y1, x0:x1]) if 30 <= b[3] <= 55]
     if len(shapes) < 2:
@@ -939,7 +946,9 @@ def run():
                     time.sleep(0.3)
                 continue
 
-            if name == "results":
+            if name == "results" and not deployed:
+                pass  # no battle of ours (e.g. a popup whose button sits where Return Home is): just tap, don't log it
+            elif name == "results":
                 got, bonus = read_loot()
                 enemy = read_name(screenshot())  # after the loot: the name shows up a moment after the screen
                 loot = {k: got[k] + bonus[k] for k in got}

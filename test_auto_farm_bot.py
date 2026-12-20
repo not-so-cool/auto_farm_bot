@@ -131,7 +131,7 @@ print("languages ok")
 # end_on_damage: Overall Damage read from real battle crops; ends only on two reads in a row at/over the target
 for v in (19, 51):
     crop = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, f"damage_{v}.png"), cv2.IMREAD_GRAYSCALE)
-    frame = np.zeros((1440, 3216), np.uint8)
+    frame = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "damage_label.png"), cv2.IMREAD_GRAYSCALE)  # label only
     x0, y0, x1, y1 = auto_farm_bot.DAMAGE_AREA
     frame[y0:y1, x0:x1] = crop
     assert auto_farm_bot.overall_damage(frame) == v, (v, auto_farm_bot.overall_damage(frame))
@@ -213,3 +213,9 @@ print("daily bonus ok")
 for f, want in (("results_defeat", True), ("results", False), ("results_empty_bonus", False)):
     assert auto_farm_bot.is_defeat(cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, f"{f}.png"), cv2.IMREAD_GRAYSCALE)) == want, f
 print("defeat ok")
+
+# the scouting screen's Next button ("1800" gold, same spot as the damage %) is not read as damage
+frame = np.zeros((1440, 3216), np.uint8)
+frame[900:1200, 2500:3216] = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "next_button.png"), cv2.IMREAD_GRAYSCALE)
+assert auto_farm_bot.overall_damage(frame) is None
+print("next button not damage ok")
