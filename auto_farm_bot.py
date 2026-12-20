@@ -130,6 +130,9 @@ AVAIL_X = (272, 720)                         # the numbers start just right of t
 # The area around that button is what identifies the screen.
 # Order matters: the first screen that matches wins, so popups go before the screen behind them.
 SCREENS = {
+    "star_bonus":  ((1608, 1134), "STAR BONUS RECEIVED popup (5-star daily bonus, Claim visible)"),
+    "daily_bonus": ((1576, 720),  "DAILY BONUS chest (rolling pins below it)"),
+    "reward_continue": ((1579, 1275), "DAILY BONUS reward (Continue visible)"),
     "home":        ((305, 1302),  "HOME village (Battle button visible)"),
     "battle_menu": ((554, 1026),  "BATTLE MENU (Find a Match button visible)"),
     "army":        ((2697, 1294), "ARMY screen (Attack button visible)"),
@@ -142,6 +145,9 @@ SCREENS = {
 # battle: just the End Battle button, so the enemy base behind it doesn't change the score.
 LOOK = {
     "battle": (325, 1075, 280, 80),
+    "star_bonus": (1608, 1134, 380, 120),       # the Claim button
+    "daily_bonus": (1592, 1251, 520, 120),      # the rolling pins bar: the chest looks different for 2 and 5 stars
+    "reward_continue": (1579, 1275, 440, 130),  # the Continue button
 }
 
 
@@ -437,19 +443,19 @@ def attack():
 
     if damage := run_helper("heroes.py"):
         return damage
-    time.sleep(0.3)
+    time.sleep(1)
 
     tap(1816, 1307)           # slot 7 spell
     time.sleep(0.2)
     if damage := run_helper("spell.py"):
         return damage
-    tap(3016, 900)            # 4x speed
+    #tap(3016, 900)            # 4x speed
 
     if PICK_REWARD and (damage := pick_reward()):
         return damage
-    if damage := sleep_watching(4):  # in-battle timing: let troops reach the base
+    if damage := sleep_watching(2):  # in-battle timing: let troops reach the base
         return damage
-    return run_helper("abilities.py") or sleep_watching(8)
+    return run_helper("abilities.py") or sleep_watching(10)
 
 
 def end_battle_now(templates):
@@ -910,6 +916,13 @@ def run():
                 if ended_at_damage and end_battle_now(templates):
                     ended_at = time.time()  # Okay is tapped: don't tap End Battle again while the screen changes
                     continue
+
+            if name == "daily_bonus":  # the chest opens after 4 taps
+                say("     Daily bonus opened", Fore.CYAN)
+                for _ in range(4):
+                    tap(*SCREENS[name][0])
+                    time.sleep(0.3)
+                continue
 
             if name == "results":
                 got, bonus = read_loot()

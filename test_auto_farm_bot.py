@@ -200,3 +200,11 @@ assert [ws.cell(r, 5).value for r in (4, 6, 9, 10)] == ["=SUBTOTAL(9,E2:E3)", "=
 assert ws.cell(4, 3).value == "2 attacks"
 auto_farm_bot._shade_session = None
 print("day totals ok")
+
+# the daily bonus chest is recognised, and its "Tap!" check doesn't fire on any other reference screen
+tpl = auto_farm_bot.load_templates()
+for n in auto_farm_bot.SCREENS:
+    img = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, f"{n}.png"), cv2.IMREAD_GRAYSCALE)
+    if img is not None:
+        assert auto_farm_bot.detect(img, tpl) == n, (n, auto_farm_bot.scores(img, tpl))
+print("daily bonus ok")

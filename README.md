@@ -20,6 +20,7 @@ The bot watches the phone's screen in real time and recognises which game screen
 - **Pick a Reward**: picks the in-game "Pick a Reward!" event rewards at 30% and 60% damage (can be turned off).
 - **Skip poor bases** (optional): reads the enemy's Available Loot and taps *Next* until a base meets your minimums.
 - **End battle at n% damage** (optional): reads the Overall Damage % during the battle and ends it as soon as it reaches your target; if it doesn't, the battle runs the usual timing.
+- **Daily star bonus**: claims the 2-star and 5-star daily bonus chests (Claim, 4 taps on the chest, Continue).
 - **Loot tracking**: reads each attack's loot and league bonus from the results screen (built-in digit recognition, no OCR library needed), and prints a session summary when you stop.
 - **Auto-recovery**: if the game crashes or closes, the bot starts it again; if it is stuck on an unknown screen (a popup, "Connection lost"…) for 90 s, it restarts the game. After 3 restarts in a row without success it stops.
 - **Loot log**: every attack is added as a row to `loot_log.xlsx` (date, time, enemy name, duration, gold, elixir and dark gained including the league bonus, bases skipped), with numbers spaced like in the game (`1 307 384`) and a running Total row, ready to open in Excel or Google Sheets.
