@@ -61,6 +61,13 @@ if sample is not None and empty is not None:
     frame = empty.copy()
     frame[330:330 + sample.shape[0], 1975:1975 + sample.shape[1]] = sample
     assert auto_farm_bot.read_bonus(frame) == [401800, 401800, 2940], auto_farm_bot.read_bonus(frame)
+    # a shine on the coin that looks like a digit is not added to the number
+    x0, y0, x1, y1 = auto_farm_bot.BONUS_AREA
+    plus = next(b for b in sorted(auto_farm_bot.white_blobs(frame[y0:y1, x0:x1]), key=lambda b: b[1]) if 10 <= b[3] < 20 and abs(b[2] - b[3]) <= 6 and b[1] > 120)
+    x, y = x0 + plus[0] + plus[2], y0 + plus[1] - 8
+    digit = frame[y:y + 32, x:x + 27].copy()
+    frame[y:y + 32, x0 + 305:x0 + 332] = digit
+    assert auto_farm_bot.read_bonus(frame) == [401800, 401800, 2940], auto_farm_bot.read_bonus(frame)
     print("bonus ok")
 
 # skip poor bases: Available Loot and Next cost on the scouting screenshot, and the all/any rule

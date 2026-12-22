@@ -752,7 +752,13 @@ def read_bonus(img):
         x, y, w, h, m = row[0]
         if not (10 <= h < 20 and abs(w - h) <= 6):
             continue  # a bonus row starts with "+"; this skips the "98% Bonus:" heading and icon glints
-        digits = [classify(m) for x, y, w, h, m in row[1:] if 20 <= h <= 34 and w < h * 1.2]
+        digits, right = [], x + w
+        for x, y, w, h, m in row[1:]:
+            if x - right > 15:
+                break  # the icon: the shine on the gold coin was once read as an extra digit
+            if 20 <= h <= 34 and w < h * 1.2:
+                digits.append(classify(m))
+            right = x + w
         if digits:
             values.append(int("".join(digits)))
     return values
