@@ -250,3 +250,29 @@ print("stop when full ok")
 img = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "daily_bonus_tapped.jpg"), cv2.IMREAD_GRAYSCALE)
 assert auto_farm_bot.detect(img, auto_farm_bot.load_templates()) == "daily_bonus"
 print("half-tapped chest ok")
+
+# village zoom: measured against the fully zoomed-out view; None when it can't tell
+blobs = cv2.GaussianBlur(np.random.default_rng(1).integers(0, 256, (1440, 3216), np.uint8), (0, 0), 6)
+village = cv2.normalize(blobs, None, 0, 255, cv2.NORM_MINMAX)
+ref = auto_farm_bot.village_features(village)
+for zoom in (1.0, 2.0, 3.0):
+    img = cv2.warpAffine(village, cv2.getRotationMatrix2D((1608, 650), 0, zoom), (3216, 1440))
+    got = auto_farm_bot.village_zoom(img, ref)
+    assert got and abs(got - zoom) < 0.05, (zoom, got)
+assert auto_farm_bot.village_zoom(np.zeros((1440, 3216), np.uint8), ref) is None
+
+# fix_zoom: the first call sets the reference; after that it only pinches when the zoom is off
+saved = [(n, getattr(auto_farm_bot, n)) for n in ("pinch_out", "screenshot", "village_zoom", "_zoomed_out")]
+pinches, zooms = [], []
+auto_farm_bot.pinch_out = lambda: pinches.append(1)
+auto_farm_bot.screenshot = lambda: village
+auto_farm_bot.village_zoom = lambda img, ref: zooms.pop(0)
+auto_farm_bot._zoomed_out = None
+for seen, want in (([], 3), ([3.0], 0), ([3.5, 1.0], 3), ([None, 1.0], 3), ([3.5, 3.5], 3)):
+    pinches.clear()
+    zooms[:] = seen
+    auto_farm_bot.fix_zoom()
+    assert len(pinches) == want and not zooms, (seen, len(pinches))
+for n, v in saved:
+    setattr(auto_farm_bot, n, v)
+print("village zoom ok")

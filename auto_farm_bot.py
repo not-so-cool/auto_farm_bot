@@ -16,6 +16,7 @@ import msvcrt
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -322,6 +323,7 @@ PHONE_JAR = "/data/local/tmp/auto_farm_bot-scrcpy-server.jar"
 
 _latest = None   # newest decoded frame
 _server = None   # adb shell process running scrcpy-server on the phone
+_control = None  # socket for multi-finger touches (adb input can only do one finger)
 _alive = False   # False until connected, and again if the stream drops (then screenshot() reconnects)
 
 
@@ -354,22 +356,23 @@ atexit.register(_stop_stream)
 
 
 def start_stream():
-    global _server, _alive
+    global _server, _alive, _control
     _stop_stream()  # clear a dropped stream's leftovers
     subprocess.run([ADB, "push", os.path.join(HERE, "scrcpy-server"), PHONE_JAR], capture_output=True, check=True, stdin=subprocess.DEVNULL)
     subprocess.run([ADB, "forward", f"tcp:{STREAM_PORT}", "localabstract:scrcpy"], capture_output=True, check=True, stdin=subprocess.DEVNULL)
     _server = subprocess.Popen(
         [ADB, "shell", f"CLASSPATH={PHONE_JAR}", "app_process", "/", "com.genymobile.scrcpy.Server", SCRCPY_VERSION,
-         "tunnel_forward=true", "audio=false", "control=false", "cleanup=false",
-         "raw_stream=true", "video_codec=h264", "max_size=0", "max_fps=30"],
+         "tunnel_forward=true", "audio=false", "control=true", "clipboard_autosync=false", "power_on=false", "cleanup=false",
+         "raw_stream=true", "send_dummy_byte=true", "video_codec=h264", "max_size=0", "max_fps=30"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    # adb accepts the connection before the server is listening, so retry until video bytes arrive
+    # adb accepts the connection before the server is listening, so retry until the server's first (dummy) byte
     for _ in range(50):
         time.sleep(0.1)
         sock = socket.create_connection(("127.0.0.1", STREAM_PORT))
-        first = sock.recv(1 << 16)
-        if first:
+        if sock.recv(1):
+            _control = socket.create_connection(("127.0.0.1", STREAM_PORT))  # video starts once this is open too
+            first = sock.recv(1 << 16)
             _alive = True
             threading.Thread(target=_decode, args=(sock, first), daemon=True).start()
             say("  Phone screen connected", Fore.GREEN)
@@ -389,6 +392,76 @@ def screenshot():
         say("  ! No video frames yet", Fore.RED)
         return None
     return _latest.to_ndarray(format="gray")
+
+
+#///////////////////////////////////# VILLAGE ZOOM
+
+# The enemy base opens zoomed in when the village was, and the taps then land on the red area.
+# Measured on the phone, compared to fully zoomed out: 2.0 when the game opens, 3.0 after every battle
+# (both give a normal enemy base), 3.5 = enemy base 1.3x too big.
+MAX_ZOOM = 3.1
+_sift = cv2.SIFT_create(3000)
+_zoomed_out = None  # features of the village fully zoomed out, taken at the first village screen of each run
+
+
+def pinch_out():
+    """Two fingers moving together, on the village."""
+    def touch(action, gap):
+        for finger, x in enumerate((1608 - gap, 1608 + gap)):
+            _control.sendall(struct.pack(">BBqiiHHHii", 2, action, finger, x, 650, 3216, 1440, 0 if action == 1 else 0xFFFF, 0, 0))
+    try:
+        touch(0, 700)                      # 0 = down, 2 = move, 1 = up
+        for gap in range(660, 119, -36):
+            touch(2, gap)
+            time.sleep(0.016)
+        touch(1, 120)
+    except OSError:
+        pass  # connection dropped: screenshot() reconnects, and the zoom is checked again before the next attack
+    time.sleep(0.6)  # the zoom settles
+
+
+def village_features(img):
+    return _sift.detectAndCompute(cv2.resize(img[180:1060, 480:2480], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA), None)
+
+
+def village_zoom(img, ref):
+    """How zoomed in the village is compared to ref (fully zoomed out = 1.0); None if too close to tell."""
+    (ref_pts, ref_desc), (pts, desc) = ref, village_features(img)
+    if ref_desc is None or desc is None:
+        return None
+    pairs = [m for m in cv2.BFMatcher().knnMatch(desc, ref_desc, k=2) if len(m) == 2]
+    good = [a for a, b in pairs if a.distance < 0.75 * b.distance]
+    if len(good) < 20:
+        return None
+    M, inliers = cv2.estimateAffinePartial2D(np.float32([ref_pts[m.trainIdx].pt for m in good]),
+                                             np.float32([pts[m.queryIdx].pt for m in good]), ransacReprojThreshold=4)
+    return float(np.hypot(M[0, 0], M[1, 0])) if M is not None and inliers.sum() >= 20 else None
+
+
+def zoom_ok():
+    img = screenshot()
+    zoom = village_zoom(img, _zoomed_out) if img is not None else None
+    return zoom is not None and zoom <= MAX_ZOOM
+
+
+def zoom_all_out():
+    for _ in range(3):  # enough from the closest zoom
+        pinch_out()
+
+
+def fix_zoom():
+    """If the village is zoomed in too far, zoom it all the way out. Call on the village screen."""
+    global _zoomed_out
+    if _zoomed_out is None:
+        zoom_all_out()
+        img = screenshot()
+        if img is not None:
+            _zoomed_out = village_features(img)
+    elif not zoom_ok():
+        say("     Village was zoomed in, zooming out", Fore.CYAN)
+        zoom_all_out()
+        if not zoom_ok():
+            say("  ! Could not confirm the village zoom, attacking anyway", Fore.RED)
 
 
 #///////////////////////////////////# SCREEN RECOGNITION
@@ -967,6 +1040,9 @@ def run():
             if not header_shown:
                 say(f"\n  {BOLD}Attack {turn}{RESET} {DIM}{'─' * 33}{RESET}")
                 header_shown = True
+
+            if name == "home":
+                fix_zoom()
 
             if name == "end_confirm":
                 ended_at = time.time()

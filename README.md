@@ -21,6 +21,7 @@ The bot watches the phone's screen in real time and recognises which game screen
 - **Skip poor bases** (optional): reads the enemy's Available Loot and taps *Next* until a base meets your minimums.
 - **End battle at n% damage** (optional): reads the Overall Damage % during the battle and ends it as soon as it reaches your target; if it doesn't, the battle runs the usual timing.
 - **Stop when storages are full** (optional): reads your gold, elixir and dark elixir on the village screen; once all (or any) of your limits are reached, it closes the game, can lock the phone, and stops.
+- **Fixes the zoom**: if your village is zoomed in, the enemy base opens zoomed in too and troops land on the red area. The bot checks the village before each attack and zooms it all the way out when needed.
 - **Daily star bonus**: claims the 2-star and 5-star daily bonus chests (Claim, 4 taps on the chest, Continue).
 - **Loot tracking**: reads each attack's loot and league bonus from the results screen (built-in digit recognition, no OCR library needed), and prints a session summary when you stop.
 - **Auto-recovery**: if the game crashes or closes, the bot starts it again; if it is stuck on an unknown screen (a popup, "Connection lost"…) for 90 s, it restarts the game. After 3 restarts in a row without success it stops.
