@@ -146,7 +146,7 @@ STORAGE_X = (2700, 2960)                     # the numbers end just left of the 
 # Order matters: the first screen that matches wins, so popups go before the screen behind them.
 SCREENS = {
     "star_bonus":  ((1608, 1134), "STAR BONUS RECEIVED popup (5-star daily bonus, Claim visible)"),
-    "daily_bonus": ((1576, 720),  "DAILY BONUS chest (rolling pins below it)"),
+    "daily_bonus": ((1576, 720),  "DAILY BONUS chest (on the table, next to a bowl)"),
     "reward_continue": ((1579, 1275), "DAILY BONUS reward (Continue visible)"),
     "home":        ((305, 1302),  "HOME village (Battle button visible)"),
     "battle_menu": ((554, 1026),  "BATTLE MENU (Find a Match button visible)"),
@@ -161,7 +161,7 @@ SCREENS = {
 LOOK = {
     "battle": (325, 1075, 280, 80),
     "star_bonus": (1608, 1134, 380, 120),       # the Claim button
-    "daily_bonus": (1592, 1251, 520, 120),      # the rolling pins bar: the chest looks different for 2 and 5 stars
+    "daily_bonus": (2770, 650, 440, 260),       # the bowl on the table: the chest and the rolling pins change with every tap
     "reward_continue": (1579, 1275, 440, 130),  # the Continue button
 }
 
@@ -991,8 +991,8 @@ def run():
                     ended_at = time.time()  # Okay is tapped: don't tap End Battle again while the screen changes
                     continue
 
-            if name == "daily_bonus":  # the chest opens after 4 taps
-                say("     Daily bonus opened", Fore.CYAN)
+            if name == "daily_bonus":  # the chest opens after 4 taps; if one got lost it is still here, and is tapped again
+                say("     Tapping the daily bonus chest", Fore.CYAN)
                 for _ in range(4):
                     tap(*SCREENS[name][0])
                     time.sleep(0.3)

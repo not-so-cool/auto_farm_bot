@@ -245,3 +245,8 @@ with tempfile.TemporaryDirectory() as d:
     os.utime(path, (1, 1))
     assert auto_farm_bot.load_settings(path) and not auto_farm_bot.STOP_WHEN_FULL  # older file without the settings: off
 print("stop when full ok")
+
+# the bonus chest is still recognised when only 3 of the 4 taps counted (the bot once got stuck there)
+img = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "daily_bonus_tapped.jpg"), cv2.IMREAD_GRAYSCALE)
+assert auto_farm_bot.detect(img, auto_farm_bot.load_templates()) == "daily_bonus"
+print("half-tapped chest ok")
