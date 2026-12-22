@@ -80,6 +80,10 @@ MIN_DARK = 2_000
 MAX_SKIPS = 15
 END_ON_DAMAGE = False
 END_AT_DAMAGE = 50
+STOP_WHEN_FULL = False
+FULL_RULE = "all"
+FULL = {"gold": 0, "elixir": 0, "dark": 0}
+LOCK_WHEN_FULL = False
 
 SETTINGS_FILE = os.path.join(HERE, "settings.ini")
 _settings_mtime = None
@@ -89,7 +93,7 @@ def load_settings(path=None):
     """Re-read settings.ini if it changed since the last read. True if new settings were applied;
     a broken file is reported and the previous settings are kept."""
     global _settings_mtime, PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS
-    global END_ON_DAMAGE, END_AT_DAMAGE
+    global END_ON_DAMAGE, END_AT_DAMAGE, STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL
     path = path or SETTINGS_FILE
     try:
         mtime = os.path.getmtime(path)
@@ -101,7 +105,7 @@ def load_settings(path=None):
     try:
         cfg = configparser.ConfigParser()
         cfg.read(path, encoding="utf-8")
-        num = lambda key: int(cfg.get("auto_farm_bot", key).replace(",", "").replace("_", ""))
+        num = lambda key, **kw: int(cfg.get("auto_farm_bot", key, **kw).replace(",", "").replace("_", ""))
         new = (cfg.getboolean("auto_farm_bot", "pick_reward"), cfg.getboolean("auto_farm_bot", "skip_poor_bases"),
                cfg.get("auto_farm_bot", "loot_rule").strip().lower(),
                num("min_gold"), num("min_elixir"), num("min_dark"), num("max_skips"))
@@ -114,17 +118,28 @@ def load_settings(path=None):
                   int(cfg.get("auto_farm_bot", "end_at_damage", fallback="50").strip().rstrip("%")))
         if not 1 <= damage[1] <= 100:
             raise ValueError("end_at_damage must be 1-100")
+        full = (cfg.getboolean("auto_farm_bot", "stop_when_full", fallback=False),
+                cfg.get("auto_farm_bot", "full_rule", fallback="all").strip().lower(),
+                {k: num(f"full_{k}", fallback="0") for k in ("gold", "elixir", "dark")},
+                cfg.getboolean("auto_farm_bot", "lock_when_full", fallback=False))
+        if full[1] not in ("all", "any"):
+            raise ValueError("full_rule must be all or any")
+        if min(full[2].values()) < 0:
+            raise ValueError("numbers can't be negative")
     except (ValueError, configparser.Error) as e:
         say(f"     ! settings.ini not applied ({e}), keeping the previous settings", Fore.YELLOW)
         return False
     PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS = new
     END_ON_DAMAGE, END_AT_DAMAGE = damage
+    STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL = full
     return True
 
 NEXT_TAP = (2840, 1000)                      # Next button on the scouting screen
 NEXT_COST_AREA = (2800, 1035, 2960, 1085)    # x0, y0, x1, y1 of the "1800" under Next
 AVAIL_ROWS = {"gold": 202, "elixir": 282, "dark": 366}  # y center of each "Available Loot" number
 AVAIL_X = (272, 720)                         # the numbers start just right of the icons
+STORAGE_ROWS = {"gold": 77, "elixir": 174, "dark": 273}  # y center of each storage number on the village screen
+STORAGE_X = (2700, 2960)                     # the numbers end just left of the icons
 
 # screen name -> (button to tap on that screen, description for capture)
 # The area around that button is what identifies the screen.
@@ -178,9 +193,19 @@ def game_running():
     return subprocess.run([ADB, "shell", "pidof", GAME], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
 
 
+def close_game():
+    subprocess.run([ADB, "shell", "am", "force-stop", GAME], capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def lock_phone():
+    # SLEEP, not POWER: POWER would turn a dark screen back on
+    subprocess.run([ADB, "shell", "input", "keyevent", "KEYCODE_SLEEP"], capture_output=True, stdin=subprocess.DEVNULL)
+
+
 def restart_game():
-    for cmd in (["am", "force-stop", GAME], ["monkey", "-p", GAME, "-c", "android.intent.category.LAUNCHER", "1"]):
-        subprocess.run([ADB, "shell", *cmd], capture_output=True, stdin=subprocess.DEVNULL)
+    close_game()
+    subprocess.run([ADB, "shell", "monkey", "-p", GAME, "-c", "android.intent.category.LAUNCHER", "1"],
+                   capture_output=True, stdin=subprocess.DEVNULL)
 
 
 _unsaved_rows = []  # attacks kept while loot_log.xlsx can't be saved (e.g. open in Excel)
@@ -618,6 +643,17 @@ def next_cost(img):
     return read_row(img[y0:y1, x0:x1], 225)
 
 
+def storages(img):
+    """Resources held, from the village screen; None if they can't be read (e.g. dimmed behind a popup)."""
+    v = {k: read_row(img[y - 32:y + 32, STORAGE_X[0]:STORAGE_X[1]], 225) for k, y in STORAGE_ROWS.items()}
+    return v if any(v.values()) else None
+
+
+def storages_full(held):
+    checks = [held[k] >= limit for k, limit in FULL.items() if limit > 0]
+    return bool(checks) and (all(checks) if FULL_RULE == "all" else any(checks))
+
+
 def worth_attacking(avail):
     mins = {"gold": MIN_GOLD, "elixir": MIN_ELIXIR, "dark": MIN_DARK}
     checks = [avail[k] >= m for k, m in mins.items() if m > 0]
@@ -828,6 +864,12 @@ def show_settings():
         say(f"  End battle      {Fore.GREEN}ON{RESET}  at {END_AT_DAMAGE}% damage (or the usual timing)")
     else:
         say(f"  End battle      {Fore.RED}OFF{RESET}  {DIM}(usual timing){RESET}")
+    if STOP_WHEN_FULL:
+        say(f"  Stop when full  {Fore.GREEN}ON{RESET}  at {FULL_RULE} of: {GOLD}gold {FULL['gold']:,}{RESET}  "
+            f"{ELIXIR}elixir {FULL['elixir']:,}{RESET}  {DARK}{BOLD}dark {FULL['dark']:,}{RESET}  "
+            f"{DIM}({'then lock the phone' if LOCK_WHEN_FULL else 'no lock'}){RESET}")
+    else:
+        say(f"  Stop when full  {Fore.RED}OFF")
 
 
 def run():
@@ -911,6 +953,16 @@ def run():
             if name in ("home", "battle_menu", "army"):
                 # no battle can be running here, even if its results screen was missed
                 deployed, ended_at, skips = False, 0, 0
+
+            if name == "home" and STOP_WHEN_FULL:
+                held = read_stable(storages, 3)  # stable read: the numbers count up after a battle
+                if held and storages_full(held):
+                    say(f"\n  Storages full (gold {held['gold']:,}  elixir {held['elixir']:,}  dark {held['dark']:,}). "
+                        f"Closing the game{' and locking the phone' if LOCK_WHEN_FULL else ''}.", Fore.GREEN)
+                    close_game()
+                    if LOCK_WHEN_FULL:
+                        lock_phone()
+                    break
 
             if not header_shown:
                 say(f"\n  {BOLD}Attack {turn}{RESET} {DIM}{'─' * 33}{RESET}")

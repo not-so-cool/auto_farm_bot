@@ -219,3 +219,29 @@ frame = np.zeros((1440, 3216), np.uint8)
 frame[900:1200, 2500:3216] = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "next_button.png"), cv2.IMREAD_GRAYSCALE)
 assert auto_farm_bot.overall_damage(frame) is None
 print("next button not damage ok")
+
+# storages: read from the village screen; all/any rule; 0 = ignored; no limits at all never counts as full
+frame = np.zeros((1440, 3216), np.uint8)
+assert auto_farm_bot.storages(frame) is None
+frame[20:320, 2480:3080] = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "storages.png"), cv2.IMREAD_GRAYSCALE)
+held = auto_farm_bot.storages(frame)
+assert held == {"gold": 21174811, "elixir": 1821660, "dark": 167798}, held
+saved = (auto_farm_bot.FULL, auto_farm_bot.FULL_RULE)
+for limits, on_all, on_any in (((21174811, 1821660, 167798), True, True), ((21174812, 1, 1), False, True),
+                               ((0, 0, 100), True, True), ((0, 0, 500000), False, False), ((0, 0, 0), False, False)):
+    auto_farm_bot.FULL = dict(zip(("gold", "elixir", "dark"), limits))
+    for auto_farm_bot.FULL_RULE, want in (("all", on_all), ("any", on_any)):
+        assert auto_farm_bot.storages_full(held) == want, (limits, auto_farm_bot.FULL_RULE)
+auto_farm_bot.FULL, auto_farm_bot.FULL_RULE = saved
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "settings.ini")
+    with open(path, "w") as f:
+        f.write(ini + "stop_when_full = on\nfull_rule = any\nfull_gold = 31,000,000\nlock_when_full = on\n")
+    assert auto_farm_bot.load_settings(path)
+    assert (auto_farm_bot.STOP_WHEN_FULL, auto_farm_bot.FULL_RULE, auto_farm_bot.FULL, auto_farm_bot.LOCK_WHEN_FULL) == (
+        True, "any", {"gold": 31000000, "elixir": 0, "dark": 0}, True)
+    with open(path, "w") as f:
+        f.write(ini)
+    os.utime(path, (1, 1))
+    assert auto_farm_bot.load_settings(path) and not auto_farm_bot.STOP_WHEN_FULL  # older file without the settings: off
+print("stop when full ok")

@@ -20,6 +20,7 @@ The bot watches the phone's screen in real time and recognises which game screen
 - **Pick a Reward**: picks the in-game "Pick a Reward!" event rewards at 30% and 60% damage (can be turned off).
 - **Skip poor bases** (optional): reads the enemy's Available Loot and taps *Next* until a base meets your minimums.
 - **End battle at n% damage** (optional): reads the Overall Damage % during the battle and ends it as soon as it reaches your target; if it doesn't, the battle runs the usual timing.
+- **Stop when storages are full** (optional): reads your gold, elixir and dark elixir on the village screen; once all (or any) of your limits are reached, it closes the game, can lock the phone, and stops.
 - **Daily star bonus**: claims the 2-star and 5-star daily bonus chests (Claim, 4 taps on the chest, Continue).
 - **Loot tracking**: reads each attack's loot and league bonus from the results screen (built-in digit recognition, no OCR library needed), and prints a session summary when you stop.
 - **Auto-recovery**: if the game crashes or closes, the bot starts it again; if it is stuck on an unknown screen (a popup, "Connection lost"…) for 90 s, it restarts the game. After 3 restarts in a row without success it stops.
@@ -209,6 +210,12 @@ min_dark = 8,000
 max_skips = 15          ; after this many Nexts in a row, attack anyway
 end_on_damage = on      ; end the battle early once Overall Damage reaches end_at_damage %
 end_at_damage = 50
+stop_when_full = on     ; stop and close the game once the storages reach these limits
+full_rule = all         ; all = every limit must be reached, any = one is enough
+full_gold = 31,000,000  ; your storage limits, raise them after an upgrade (0 = ignore)
+full_elixir = 31,000,000
+full_dark = 500,000
+lock_when_full = on     ; also lock the phone when that happens
 ```
 
 If a value is invalid, the bot prints a warning and keeps the previous settings.
