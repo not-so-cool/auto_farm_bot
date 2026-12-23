@@ -320,14 +320,33 @@ auto_farm_bot.PICK_REWARD = False
 taps = len(auto_farm_bot.drop_points("rapid_taps.py", None))
 frames[:] = [bar_frame("bar_fading.png"), bar_frame("bar_one.png"), bar_frame("bar_one.png")]
 auto_farm_bot.attack()
-assert [d for d in did if isinstance(d, tuple)] == [("rapid_taps.py", taps + 1), ("rapid_taps2.py", 1), ("heroes.py", 5), ("spell.py", 0), ("abilities.py", 4)], did
-assert near([d for d in did if isinstance(d, int)], [590, 819, 1819]), did
+assert [d for d in did if isinstance(d, tuple)] == [("rapid_taps.py", taps + 1), ("heroes.py", 2), ("heroes.py", 5), ("spell.py", 0), ("abilities.py", 4)], did
+assert near([d for d in did if isinstance(d, int)], [590, 1819]), did
 did.clear()
 frames[:] = [bar_frame("bar_many.png")]
 auto_farm_bot.attack()
-assert [d[0] for d in did if isinstance(d, tuple)] == ["rapid_taps.py"] * 6 + ["rapid_taps2.py", "heroes.py"] + ["spell.py"] * 3 + ["abilities.py"], did
+assert [d[0] for d in did if isinstance(d, tuple)] == ["rapid_taps.py"] * 6 + ["heroes.py"] * 2 + ["spell.py"] * 3 + ["abilities.py"], did
 frames[:] = [bar_frame("bar_fading.png")]
-assert auto_farm_bot.read_troop_bar(0.3)["troops"] == [(671, None)]
+for smart, heroes in ((True, [1022, 1216, 1408, 1602]), (False, [1045, 1245, 1445, 1616])):  # level numbers unreadable: recognised, or the fixed slots
+    auto_farm_bot.SMART_HERO_DROP = smart
+    bar = auto_farm_bot.read_troop_bar(0.3)
+    assert bar["troops"] == [(671, None)] and near(bar["heroes"], heroes) and bar["siege"] == ([] if smart else [864]), bar
+
+# heroes and siege machine by their pictures, wherever they are on the bar; cards without a picture keep their place
+known = auto_farm_bot.known_cards(bar_frame("bar_many.png"))
+assert near(sorted(known["heroes"]), [1661, 1855, 2047, 2241]) and near(known["siege"], [1444]), known
+known = auto_farm_bot.known_cards(bar_frame("bar_new_heroes.png"))  # king, queen, minion prince, royal champion
+assert near(sorted(known["heroes"]), [1022, 1216, 1408, 1602]) and near(known["siege"], [806]), known
+one = bar_frame("bar_one.png")
+swapped = one.copy()
+swapped[1180:, 930:1115], swapped[1180:, 1510:1695] = one[1180:, 1510:1695], one[1180:, 930:1115]
+assert near(sorted(auto_farm_bot.known_cards(swapped)["heroes"]), [1022, 1216, 1408, 1602])
+assert auto_farm_bot.known_cards(np.zeros((1440, 3216), np.uint8)) == {"heroes": [], "siege": []}
+new_hero = one.copy()
+new_hero[1225:1320, 1191:1286] = 90  # a hero or skin without a picture
+assert len(auto_farm_bot.known_cards(new_hero)["heroes"]) == 3
+bar = auto_farm_bot.with_known_cards(auto_farm_bot.troop_bar(new_hero), new_hero)
+assert near(bar["heroes"], [1022, 1216, 1408, 1602]) and near(bar["siege"], [819]), bar
 for n, v in saved:
     setattr(auto_farm_bot, n, v)
 print("troop bar ok")
@@ -353,35 +372,39 @@ for name, least, side in (("red_grass.jpg", 14, lambda x, y: x > 1608 and y > 66
     edge, found = auto_farm_bot.red_edge(img), auto_farm_bot.loot_buildings(img)
     assert len(found) >= least and {"gold", "elixir", "collector", "mine"} <= {k for k, _, _ in found}, (name, found)
     assert sum(k == "gold" for k, _, _ in found) == 4, (name, found)  # two different levels on red_stone
-    spot = auto_farm_bot.loot_spot(img, edge, (595, 937))
+    troop_points = [(1020, 77), (595, 937), (2323, 1140)]
+    spot, *others = auto_farm_bot.loot_spots(img, edge, troop_points)
     assert spot in auto_farm_bot.free_spots(edge) and side(*spot), (name, spot)
-    assert auto_farm_bot.loot_spot(img, edge, spot) is None  # already the best: keep it
-    assert auto_farm_bot.loot_spot(img, None, (595, 937)) is None
+    assert sorted(others) == sorted(troop_points) and others[0] == (2323, 1140), (name, others)  # then the troops' points by loot
+    assert auto_farm_bot.loot_spots(img, None, troop_points) == others  # red line not found
 empty = np.zeros((1440, 3216, 3), np.uint8)
-assert auto_farm_bot.loot_buildings(empty) == [] and auto_farm_bot.loot_spot(empty, edge, (595, 937)) is None
+assert auto_farm_bot.loot_buildings(empty) == [] and auto_farm_bot.loot_spots(empty, edge, troop_points) == troop_points
 
 # attack: heroes and siege machine go to the loot side, troops and spells do not
-saved = [(n, getattr(auto_farm_bot, n)) for n in ("screenshot", "tap", "run_helper", "sleep_watching", "PICK_REWARD", "check_keys", "red_edge", "loot_spot", "not_dropped", "LOOT_SIDE_DROP")]
+saved = [(n, getattr(auto_farm_bot, n)) for n in ("screenshot", "tap", "run_helper", "sleep_watching", "PICK_REWARD", "check_keys", "red_edge", "loot_spots", "not_dropped", "SMART_HERO_DROP", "known_cards")]
 auto_farm_bot.not_dropped = lambda img, cards: []
 did = {}
 auto_farm_bot.screenshot = lambda fmt="gray": bar_frame("bar_one.png")
 auto_farm_bot.tap = lambda x, y: None
-auto_farm_bot.run_helper = lambda name, *args: did.update({name: args})
+auto_farm_bot.run_helper = lambda name, *args: did.setdefault(name, []).append(args) and None
 auto_farm_bot.sleep_watching = lambda s: None
 auto_farm_bot.check_keys = lambda: None
 auto_farm_bot.PICK_REWARD = False
 auto_farm_bot.red_edge = lambda img: None
-auto_farm_bot.LOOT_SIDE_DROP = True
-for spot, hero, siege in (((2215, 1101), "2215,1101", "2215,1101"), (None, "595,937", "2323,1140")):
-    auto_farm_bot.loot_spot = lambda *a: spot
-    auto_farm_bot.attack()
-    assert did["heroes.py"][0] == hero and did["rapid_taps2.py"] == (siege,) and did["spell.py"] == (), did
-    usual_drops = auto_farm_bot.drop_points("rapid_taps.py", None)
-    assert did["rapid_taps.py"] == (auto_farm_bot.tap_loops(23, len(usual_drops)), *usual_drops), did
-auto_farm_bot.LOOT_SIDE_DROP = False  # setting off: never looks for loot, usual spots
-auto_farm_bot.loot_spot = lambda *a: 1 / 0
+auto_farm_bot.SMART_HERO_DROP = True
+first = auto_farm_bot.drop_points("rapid_taps.py", None)
+auto_farm_bot.loot_spots = lambda *a: [(2215, 1101), (1, 2)]
 auto_farm_bot.attack()
-assert did["heroes.py"][0] == "595,937" and did["rapid_taps2.py"] == ("2323,1140",), did
+(siege_at, siege), (hero_at, *heroes) = did["heroes.py"]
+assert siege_at == hero_at == "2215,1101" and near([siege, *heroes], [819, 1022, 1216, 1408, 1602]) and did["spell.py"] == [()], did
+assert did["rapid_taps.py"] == [(auto_farm_bot.tap_loops(23, len(first)), *first)], did
+did.clear()
+auto_farm_bot.SMART_HERO_DROP = False  # setting off: no pictures, no loot, the fixed points
+auto_farm_bot.known_cards = lambda img: 1 / 0
+auto_farm_bot.loot_spots = lambda *a: 1 / 0
+auto_farm_bot.attack()
+(siege_at, siege), (hero_at, *heroes) = did["heroes.py"]
+assert (siege_at, hero_at) == ("2323,1140", "595,937") and near([siege, *heroes], [819, 1021, 1215, 1408, 1602]), did
 for n, v in saved:
     setattr(auto_farm_bot, n, v)
 print("loot side ok")
@@ -399,7 +422,7 @@ edge[90:180] = 990
 assert not any(110 < auto_farm_bot.map_polar(*s)[0] < 160 for s in auto_farm_bot.free_spots(edge))
 assert len(auto_farm_bot.free_spots(edge)) > 80
 
-# cards still on the bar are recognised by their missing health bar, and retried at the usual spots
+# cards still on the bar are recognised by their missing health bar, and retried at the next spots
 cards = [819, 1021, 1215, 1408, 1602]
 def card_frame(name):
     img = np.zeros((1440, 3216, 3), np.uint8)
@@ -407,7 +430,7 @@ def card_frame(name):
     return img
 assert auto_farm_bot.not_dropped(card_frame("cards_dropped.png"), cards) == []
 assert auto_farm_bot.not_dropped(card_frame("cards_left.png"), cards) == cards
-saved = [(n, getattr(auto_farm_bot, n)) for n in ("screenshot", "tap", "run_helper", "sleep_watching", "PICK_REWARD", "check_keys", "red_edge", "loot_spot", "not_dropped", "LOOT_SIDE_DROP")]
+saved = [(n, getattr(auto_farm_bot, n)) for n in ("screenshot", "tap", "run_helper", "sleep_watching", "PICK_REWARD", "check_keys", "red_edge", "loot_spots", "not_dropped", "SMART_HERO_DROP")]
 auto_farm_bot.screenshot = lambda fmt="gray": bar_frame("bar_one.png")
 auto_farm_bot.tap = lambda x, y: None
 auto_farm_bot.run_helper = lambda name, *args: did.append(args) if name == "heroes.py" else None
@@ -415,14 +438,14 @@ auto_farm_bot.sleep_watching = lambda s: None
 auto_farm_bot.check_keys = lambda: None
 auto_farm_bot.PICK_REWARD = False
 auto_farm_bot.red_edge = lambda img: None
-auto_farm_bot.LOOT_SIDE_DROP = True
-auto_farm_bot.loot_spot = lambda *a: (1312, 163)
+auto_farm_bot.SMART_HERO_DROP = True
+auto_farm_bot.loot_spots = lambda *a: [(1312, 163), (595, 937), (2323, 1140), (1, 2)]
 for left, retries in (([[]], []), ([[819, 1021], []], [("595,937", 819, 1021)]),
-                      ([[1021], [1021]], [("595,937", 1021), ("2323,1140", 1021)])):
+                      ([[1021], [1021], [1021]], [("595,937", 1021), ("2323,1140", 1021)])):
     did = []
     auto_farm_bot.not_dropped = lambda img, cards: left.pop(0)
     auto_farm_bot.attack()
-    assert did[0][0] == "1312,163" and did[1:] == retries, did
+    assert did[0][0] == did[1][0] == "1312,163" and did[2:] == retries, did
 for n, v in saved:
     setattr(auto_farm_bot, n, v)
 print("hero retry ok")
@@ -498,12 +521,12 @@ for argv, want in ((["3", "10,20", "30,40"], ["input tap 10 20", "input tap 30 4
 sys.argv, auto_farm_bot.subprocess.run = real_argv, real_run
 print("troop loops ok")
 
-# loot_side_drop: read from the settings; off when an older settings.ini doesn't have it
+# smart_hero_drop: read from the settings; off when an older settings.ini doesn't have it
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "settings.ini")
-    for extra, want in (("loot_side_drop = on\n", True), ("loot_side_drop = off\n", False), ("", False)):
+    for extra, want in (("smart_hero_drop = on\n", True), ("smart_hero_drop = off\n", False), ("", False)):
         with open(path, "w") as f:
             f.write(ini + extra)
         auto_farm_bot._settings_mtime = None
-        assert auto_farm_bot.load_settings(path) and auto_farm_bot.LOOT_SIDE_DROP is want, extra
+        assert auto_farm_bot.load_settings(path) and auto_farm_bot.SMART_HERO_DROP is want, extra
 print("loot side setting ok")

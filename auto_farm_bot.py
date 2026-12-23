@@ -89,7 +89,7 @@ FULL_RULE = "all"
 FULL = {"gold": 0, "elixir": 0, "dark": 0}
 LOCK_WHEN_FULL = False
 OPEN_GAME = True
-LOOT_SIDE_DROP = False
+SMART_HERO_DROP = False
 
 SETTINGS_FILE = os.path.join(HERE, "settings.ini")
 _settings_mtime = None
@@ -99,7 +99,7 @@ def load_settings(path=None):
     """Re-read settings.ini if it changed since the last read. True if new settings were applied;
     a broken file is reported and the previous settings are kept."""
     global _settings_mtime, PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS
-    global END_ON_DAMAGE, END_AT_DAMAGE, STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL, OPEN_GAME, LOOT_SIDE_DROP
+    global END_ON_DAMAGE, END_AT_DAMAGE, STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL, OPEN_GAME, SMART_HERO_DROP
     path = path or SETTINGS_FILE
     try:
         mtime = os.path.getmtime(path)
@@ -129,7 +129,7 @@ def load_settings(path=None):
                 {k: num(f"full_{k}", fallback="0") for k in ("gold", "elixir", "dark")},
                 cfg.getboolean("auto_farm_bot", "lock_when_full", fallback=False))
         open_game = cfg.getboolean("auto_farm_bot", "open_game", fallback=True)
-        loot_side = cfg.getboolean("auto_farm_bot", "loot_side_drop", fallback=False)
+        smart_drop = cfg.getboolean("auto_farm_bot", "smart_hero_drop", fallback=False)
         if full[1] not in ("all", "any"):
             raise ValueError("full_rule must be all or any")
         if min(full[2].values()) < 0:
@@ -140,7 +140,7 @@ def load_settings(path=None):
     PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS = new
     END_ON_DAMAGE, END_AT_DAMAGE = damage
     STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL = full
-    OPEN_GAME, LOOT_SIDE_DROP = open_game, loot_side
+    OPEN_GAME, SMART_HERO_DROP = open_game, smart_drop
     return True
 
 NEXT_TAP = (2840, 1000)                      # Next button on the scouting screen
@@ -587,8 +587,32 @@ def troop_bar(img):
     return bar if bar["troops"] else None
 
 
+def known_cards(img):
+    """{"heroes": [x], "siege": [x]} of the cards that match a picture screens/cards/<hero or siege>_<name>.png."""
+    folder = os.path.join(SCREENS_DIR, "cards")
+    found = {"heroes": [], "siege": []}
+    for f in sorted(os.listdir(folder)):
+        score = cv2.matchTemplate(img[1190:1360], cv2.imread(os.path.join(folder, f), cv2.IMREAD_GRAYSCALE), cv2.TM_CCOEFF_NORMED)
+        _, best, _, (x, _) = cv2.minMaxLoc(score)
+        if best >= 0.8:  # on 66 saved screens the right card scores 0.87 or more, any other 0.57 or less
+            found["heroes" if f.startswith("hero_") else "siege"].append(x + 25)  # the pictures start 25 px left of the middle
+    return found
+
+
+def with_known_cards(bar, img):
+    """The troop bar with every hero and siege machine that is recognised by its picture; cards without a picture
+    (a new hero, skin or machine) stay where their place on the bar put them."""
+    known = known_cards(img)
+    new = lambda x, others: all(abs(x - o) > 60 for o in others)
+    everyone = known["heroes"] + known["siege"]
+    for kind, cards in known.items():
+        bar[kind] = sorted(cards + [x for x in bar[kind] if new(x, everyone)])
+    return bar
+
+
 def read_troop_bar(timeout=3):
-    """The troop bar once two reads in a row agree (the clouds clear first); the old fixed slots if it can't be read."""
+    """The troop bar once two reads in a row agree (the clouds clear first). If it can't be read: the old fixed slots
+    (smart_hero_drop on: the heroes and siege machine that are recognised instead of theirs)."""
     kinds = lambda bar: {k: [c[1] if isinstance(c, tuple) else 0 for c in v] for k, v in bar.items()}  # x wobbles a little
     last, end = None, time.time() + timeout
     while time.time() < end:
@@ -596,11 +620,12 @@ def read_troop_bar(timeout=3):
         img = screenshot()
         bar = troop_bar(img) if img is not None else None
         if bar and last and kinds(bar) == kinds(last):
-            return bar
+            return with_known_cards(bar, img) if SMART_HERO_DROP else bar
         last = bar
         time.sleep(0.15)
     say("  ! Could not read the troop bar, using the usual slots", Fore.RED)
-    return {"troops": [(671, None)], "siege": [864], "heroes": [1045, 1245, 1445, 1616], "spells": [(1816, None)], "extra": []}
+    bar = {"troops": [(671, None)], "siege": [864], "heroes": [1045, 1245, 1445, 1616], "spells": [(1816, None)], "extra": []}
+    return with_known_cards({**bar, "siege": [], "heroes": []}, img) if SMART_HERO_DROP and img is not None else bar
 
 
 #///////////////////////////////////# RED AREA (troops can't be dropped inside the thin red line around the base)
@@ -699,7 +724,6 @@ def tap_loops(count, points):
 LOOT_BUILDINGS = {"gold": (0.72, 2), "elixir": (0.6, 2), "dark": (0.75, 2),
                   "mine": (0.5, 1), "collector": (0.58, 1), "drill": (0.63, 1)}
 LOOT_REACH = 500    # a building this far from the drop counts about a third of one right next to it
-LOOT_BETTER = 1.25  # leave the usual drop only for a spot with this much more loot around it
 _loot_pictures = []
 
 
@@ -746,18 +770,16 @@ def loot_buildings(img):
     return found
 
 
-def loot_spot(img, edge, usual):
-    """Where to drop the heroes: the free spot with the most loot around it, or None to keep the usual one
-    (red line or loot buildings not found, or no side is clearly better)."""
-    found = loot_buildings(img) if edge is not None else []
-    if len(found) < 4:
-        return None
+def loot_spots(img, edge, troop_points):
+    """Where to drop the heroes and siege machine, best first: the free spot with the most loot around it, then the troops'
+    drop points by loot (in case the first one was refused, or the red line isn't found)."""
+    found = loot_buildings(img) if img is not None else []
 
     def loot_near(spot):
         return sum(LOOT_BUILDINGS[k][1] * np.exp(-np.hypot(x - spot[0], (y - spot[1]) / MAP_SLOPE) / LOOT_REACH) for k, x, y in found)
 
-    best = max(free_spots(edge), key=loot_near, default=None)
-    return best if best and loot_near(best) >= loot_near(usual) * LOOT_BETTER else None
+    free = free_spots(edge) if edge is not None and found else []
+    return sorted(free, key=loot_near, reverse=True)[:1] + sorted(troop_points, key=loot_near, reverse=True)
 
 
 def not_dropped(img, cards):
@@ -781,27 +803,26 @@ def attack():
     time.sleep(0.15)          # the red line gets brighter once a troop is selected
     base = screenshot("bgr24")
     edge = red_edge(base) if base is not None else None
-    hero_drop = drop_points("heroes.py", edge)
-    looking = LOOT_SIDE_DROP and ThreadPoolExecutor(1).submit(loot_spot, base, edge, tuple(map(int, hero_drop[0].split(","))))  # while the troops drop
     troop_drops = drop_points("rapid_taps.py", edge)
+    points = [tuple(map(int, p.split(","))) for p in dict.fromkeys(troop_drops)]  # each one once
+    looking = SMART_HERO_DROP and ThreadPoolExecutor(1).submit(loot_spots, base, edge, points)  # while the troops drop
     for i, (x, count) in enumerate(bar["troops"]):
         if i:
             tap(x, CARD_TAP_Y)
         if damage := run_helper("rapid_taps.py", tap_loops(count, len(troop_drops)), *troop_drops):
             return damage
-    siege_drop = drop_points("rapid_taps2.py", edge)
-    usual = hero_drop + siege_drop
-    if looking and (spot := looking.result()):
-        hero_drop = siege_drop = [f"{spot[0]},{spot[1]}"]
-    for x in bar["siege"]:
-        tap(x, CARD_TAP_Y)
-        if damage := run_helper("rapid_taps2.py", *siege_drop):
-            return damage
-
-    if bar["heroes"] and (damage := run_helper("heroes.py", *hero_drop, *bar["heroes"])):
+    if looking:
+        siege_drop = hero_drop = [f"{x},{y}" for x, y in looking.result()[:3]]
+        again = hero_drop[1:]
+    else:
+        siege_drop, hero_drop = drop_points("rapid_taps2.py", edge), drop_points("heroes.py", edge)
+        again = hero_drop + siege_drop
+    if bar["siege"] and (damage := run_helper("heroes.py", siege_drop[0], *bar["siege"])):
+        return damage
+    if bar["heroes"] and (damage := run_helper("heroes.py", hero_drop[0], *bar["heroes"])):
         return damage
     time.sleep(1)
-    for point in usual:  # anything still on the bar (tapped inside the red area) goes to the usual spots
+    for point in again:  # anything still on the bar (tapped inside the red area) goes to the next spot
         img = screenshot("bgr24")
         left = not_dropped(img, bar["siege"] + bar["heroes"]) if img is not None else []
         if not left:
@@ -1212,7 +1233,7 @@ def show_settings():
         say(f"  End battle      {Fore.GREEN}ON{RESET}  at {END_AT_DAMAGE}% damage (or the usual timing)")
     else:
         say(f"  End battle      {Fore.RED}OFF{RESET}  {DIM}(usual timing){RESET}")
-    say(f"  Loot side drop  {Fore.GREEN + 'ON' if LOOT_SIDE_DROP else Fore.RED + 'OFF'}")
+    say(f"  Smart hero drop {Fore.GREEN + 'ON' if SMART_HERO_DROP else Fore.RED + 'OFF'}")
     if STOP_WHEN_FULL:
         say(f"  Stop when full  {Fore.GREEN}ON{RESET}  at {FULL_RULE} of: {GOLD}gold {FULL['gold']:,}{RESET}  "
             f"{ELIXIR}elixir {FULL['elixir']:,}{RESET}  {DARK}{BOLD}dark {FULL['dark']:,}{RESET}  "
