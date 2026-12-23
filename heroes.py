@@ -1,26 +1,17 @@
 import subprocess
+import sys
 
-points = [
-(1045,1307), # SLOT 3
-(595,937),
-(1245,1307), # SLOT 4
-(595,937),
-(1445,1307), # SLOT 5
-(595,937),
-(1616,1307), # SLOT 6
-(595,937)
-# (1816,1307), # SLOT 7
-# (595,937)
-#(2016,1307), # SLOT 8
-#(595,937)
-]
+points = [(595,937)]  # where every hero is placed
+
+# auto_farm_bot.py passes that point (x,y; moved if it is inside the red area) and then the x of each hero card
+if __name__ == "__main__" and sys.argv[1:]:
+    points = [tuple(map(int, sys.argv[1].split(",")))]
 
 cmds = []
 
-for _ in range(1):
-    for x, y in points:
-        cmds.append(f"input tap {x} {y}")
+for slot in sys.argv[2:]:
+    cmds.append(f"input tap {slot} 1307")
+    cmds.append(f"input tap {points[0][0]} {points[0][1]}")
 
-command = " ; ".join(cmds)
-
-subprocess.run(["adb", "shell", command])
+if cmds and __name__ == "__main__":
+    subprocess.run(["adb", "shell", " ; ".join(cmds)])

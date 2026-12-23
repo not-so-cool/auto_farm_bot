@@ -13,14 +13,17 @@ import asyncio
 import atexit
 import configparser
 import msvcrt
+import math
 import os
 import re
+import runpy
 import socket
 import struct
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import av
@@ -86,6 +89,7 @@ FULL_RULE = "all"
 FULL = {"gold": 0, "elixir": 0, "dark": 0}
 LOCK_WHEN_FULL = False
 OPEN_GAME = True
+LOOT_SIDE_DROP = False
 
 SETTINGS_FILE = os.path.join(HERE, "settings.ini")
 _settings_mtime = None
@@ -95,7 +99,7 @@ def load_settings(path=None):
     """Re-read settings.ini if it changed since the last read. True if new settings were applied;
     a broken file is reported and the previous settings are kept."""
     global _settings_mtime, PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS
-    global END_ON_DAMAGE, END_AT_DAMAGE, STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL, OPEN_GAME
+    global END_ON_DAMAGE, END_AT_DAMAGE, STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL, OPEN_GAME, LOOT_SIDE_DROP
     path = path or SETTINGS_FILE
     try:
         mtime = os.path.getmtime(path)
@@ -125,6 +129,7 @@ def load_settings(path=None):
                 {k: num(f"full_{k}", fallback="0") for k in ("gold", "elixir", "dark")},
                 cfg.getboolean("auto_farm_bot", "lock_when_full", fallback=False))
         open_game = cfg.getboolean("auto_farm_bot", "open_game", fallback=True)
+        loot_side = cfg.getboolean("auto_farm_bot", "loot_side_drop", fallback=False)
         if full[1] not in ("all", "any"):
             raise ValueError("full_rule must be all or any")
         if min(full[2].values()) < 0:
@@ -135,7 +140,7 @@ def load_settings(path=None):
     PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS = new
     END_ON_DAMAGE, END_AT_DAMAGE = damage
     STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL = full
-    OPEN_GAME = open_game
+    OPEN_GAME, LOOT_SIDE_DROP = open_game, loot_side
     return True
 
 NEXT_TAP = (2840, 1000)                      # Next button on the scouting screen
@@ -308,12 +313,12 @@ def log_attack(when, enemy, seconds, loot, skipped, path=None):
             f"{len(_unsaved_rows)} attack(s) will be added next time", Fore.YELLOW)
 
 
-def run_helper(name):
-    """Run a tap script; keeps reading the damage meanwhile. Returns the damage % (and stops the
+def run_helper(name, *args):
+    """Run a tap script (args: drop points as x,y and/or the x of cards to tap); keeps reading the damage meanwhile. Returns the damage % (and stops the
     script) if end_on_damage's target is reached while it runs, else None."""
     # helpers call plain "adb"; put this folder first on PATH so they find our adb.exe
     env = {**os.environ, "PATH": HERE + os.pathsep + os.environ.get("PATH", "")}
-    proc = subprocess.Popen([sys.executable, os.path.join(HERE, name)], cwd=HERE, env=env, stdin=subprocess.DEVNULL)
+    proc = subprocess.Popen([sys.executable, os.path.join(HERE, name), *map(str, args)], cwd=HERE, env=env, stdin=subprocess.DEVNULL)
     while proc.poll() is None:
         if damage := damage_reached(screenshot()):
             proc.kill()
@@ -355,7 +360,9 @@ def _decode(sock, data):
 
 
 def _stop_stream():
-    if _server and _server.poll() is None:
+    if _server is None:
+        return  # never started here: leave the port alone, another copy of the bot may be using it
+    if _server.poll() is None:
         _server.kill()
     subprocess.run([ADB, "forward", "--remove", f"tcp:{STREAM_PORT}"], capture_output=True, stdin=subprocess.DEVNULL)
 
@@ -389,8 +396,8 @@ def start_stream():
     sys.exit("[STREAM] Could not start the scrcpy video stream. Is the phone connected? (adb devices)")
 
 
-def screenshot():
-    """Newest frame of the phone screen, grayscale, at the phone's full resolution."""
+def screenshot(fmt="gray"):
+    """Newest frame of the phone screen, at the phone's full resolution; fmt "bgr24" for colour."""
     if not _alive:
         start_stream()
     end = time.time() + 5
@@ -399,7 +406,7 @@ def screenshot():
     if _latest is None:
         say("  ! No video frames yet", Fore.RED)
         return None
-    return _latest.to_ndarray(format="gray")
+    return _latest.to_ndarray(format=fmt)
 
 
 #///////////////////////////////////# VILLAGE ZOOM
@@ -534,6 +541,235 @@ def wait_until_left(name, templates, timeout=2):
             return
 
 
+#///////////////////////////////////# TROOP BAR
+
+CARD_W, CARD_TAP_Y = 177, 1307
+CARD_GAP = 198  # cards of one kind are 194 px apart, the next kind starts 202-229 px on
+
+
+def troop_bar(img):
+    """Cards on the troop bar before deploying: {"troops": [(x, count)], "siege": [x], "heroes": [x],
+    "spells": [(x, count)], "extra": [(x, count)]}, x = where to tap; extra = donated clan spells/troops.
+    None if no troops can be read (clouds still clearing). Used up (greyed out) cards are not listed."""
+    levels = []  # [left, right, digits] of the level number, bottom left on every card
+    for x, y, w, h, _ in white_blobs(img[1355:1400]):
+        if 21 <= h <= 26 and 6 <= w <= 21 and 8 <= y <= 15:
+            if levels and x - levels[-1][1] <= 8:
+                levels[-1][1:] = x + w, levels[-1][2] + 1
+            else:
+                levels.append([x, x + w, 1])
+    cards = []  # (left, count or None, digits in the level, donated)
+    for x0, x1, digits in levels:
+        left = int(x0 + x1) // 2 - 34
+        if left < 0 or left + CARD_W > img.shape[1]:
+            continue  # cut off by the screen edge
+        top = white_blobs(img[1190:1235, left + 60:left + CARD_W + 8])
+        at = next((i for i, (x, y, w, h, _) in enumerate(top) if 24 <= w <= 29 and 24 <= h <= 28 and 9 <= y <= 17), None)
+        count = "" if at is None else "".join(classify(m) for x, y, w, h, m in top[at + 1:] if 29 <= h <= 35 and w <= 28)
+        donated = (img[1196:1236, left + 12:left + 52] > 200).mean() > 0.1  # the wave symbol, top left
+        cards.append((left, int(count) if count else None, digits, donated))
+    # a hole means a card was missed (spells once went unused); cards are at most 229 apart
+    if any(b[0] - a[0] > 300 for a, b in zip(cards, cards[1:])):
+        return None
+
+    plain = [i for i, c in enumerate(cards) if c[1] is None]  # siege and heroes have no count
+    if plain:
+        first, last = plain[0], plain[-1] + 1
+    else:
+        first = last = next((i for i in range(1, len(cards)) if cards[i][0] - cards[i - 1][0] > CARD_GAP), len(cards))
+    x = lambda c: c[0] + CARD_W // 2
+    bar = {"troops": [(x(c), c[1]) for c in cards[:first] if not c[3]],
+           "siege": [], "heroes": [x(c) for c in cards[first:last] if c[1] is None],
+           "spells": [(x(c), c[1]) for c in cards[last:] if not c[3]],
+           "extra": [(x(c), c[1]) for c in cards if c[1] is not None and c[3]]}
+    # the siege machine comes before the heroes, set apart from them; its level has one digit
+    if plain and cards[first][2] == 1 and (len(plain) == 1 or cards[plain[1]][0] - cards[first][0] > CARD_GAP):
+        bar["siege"].append(bar["heroes"].pop(0))
+    return bar if bar["troops"] else None
+
+
+def read_troop_bar(timeout=3):
+    """The troop bar once two reads in a row agree (the clouds clear first); the old fixed slots if it can't be read."""
+    kinds = lambda bar: {k: [c[1] if isinstance(c, tuple) else 0 for c in v] for k, v in bar.items()}  # x wobbles a little
+    last, end = None, time.time() + timeout
+    while time.time() < end:
+        check_keys()
+        img = screenshot()
+        bar = troop_bar(img) if img is not None else None
+        if bar and last and kinds(bar) == kinds(last):
+            return bar
+        last = bar
+        time.sleep(0.15)
+    say("  ! Could not read the troop bar, using the usual slots", Fore.RED)
+    return {"troops": [(671, None)], "siege": [864], "heroes": [1045, 1245, 1445, 1616], "spells": [(1816, None)], "extra": []}
+
+
+#///////////////////////////////////# RED AREA (troops can't be dropped inside the thin red line around the base)
+
+# The map is a diamond seen from the side: distances from its centre are |x| + |y| / MAP_SLOPE, so its edge is at one radius.
+MAP_CENTER, MAP_SLOPE, MAP_RADIUS = (1608, 662), 0.75, 1540
+RED_MARGIN = 50  # how far outside the line to drop
+DROP_LIMIT = 1480  # the furthest out the usual points are; beyond the map's edge nothing can be dropped
+NO_DROP = [(0, 0, 560, 440), (2480, 0, 3216, 350), (150, 1000, 920, 1180), (2600, 910, 3090, 1180)]  # name, storages, buttons
+
+
+def map_polar(x, y):
+    """(direction in whole degrees, distance) from the centre of the map."""
+    u, v = x - MAP_CENTER[0], (y - MAP_CENTER[1]) / MAP_SLOPE
+    return (np.degrees(np.arctan2(v, u)) % 360).astype(int), np.abs(u) + np.abs(v)
+
+
+def red_lines(img):
+    """Mask of thin red lines running along the map's diagonals (colour frame)."""
+    f = img.astype(np.float32)
+    red = np.clip(f[:, :, 2] - (f[:, :, 1] + f[:, :, 0]) / 2, -120, 120)
+    thin = np.clip(red - np.maximum(np.roll(red, 7, 0), np.roll(red, -7, 0)), -15, 40)  # redder than both sides
+    line = np.zeros((45, 61), np.float32)
+    cv2.line(line, (0, 0), (60, 44), 1, 1)
+    mask = np.zeros(red.shape, bool)
+    for kernel in (line, line[::-1]):
+        _, labels, stats, _ = cv2.connectedComponentsWithStats((cv2.filter2D(thin, -1, kernel / line.sum()) > 9).astype(np.uint8))
+        mask |= np.isin(labels, 1 + np.flatnonzero(stats[1:, 2] >= 70))  # shorter ones are decorations
+    return mask
+
+
+def red_edge(img):
+    """Distance of the outermost red line in each of 360 directions, 0 where the real line can't be seen
+    (off screen or behind a button: only walls inside the base are found there). None if it isn't found at all."""
+    ys, xs = np.nonzero(red_lines(img[:1165]))
+    deg, dist = map_polar(xs, ys)
+    ok = (dist > 300) & (dist < MAP_RADIUS)
+    edge = np.zeros(360)
+    np.maximum.at(edge, deg[ok], dist[ok])
+    edge = np.max([np.roll(edge, s) for s in range(-3, 4)], axis=0)  # bridge small gaps
+    if (edge > 0).sum() < 180:
+        return None
+    edge[edge < np.median(edge[edge > 0]) * 0.85] = 0
+    return edge if (edge > 0).sum() >= 90 else None
+
+
+def free_spots(edge):
+    """Spots just outside the red line, all around the base, that aren't under a button."""
+    # Decorations and the screen edge hide parts of the line, and then a wall inside the base is found instead
+    # (heroes once failed to drop in such gaps). So on each of the 4 sides use the outermost line found on it.
+    sides = edge.reshape(4, 90).max(axis=1)
+    sides[sides < np.median(sides) * 0.8] = 0  # the line is hidden along this whole side: don't drop there
+    edge = np.repeat(sides, 90)
+    edge = np.max([np.roll(edge, s) for s in range(-15, 16)], axis=0)  # around a corner: the further of the two sides
+    spots = []
+    for deg in np.flatnonzero(edge):
+        a = np.radians(deg)
+        r = min(edge[deg] + RED_MARGIN, max(DROP_LIMIT, edge[deg] + RED_MARGIN * 0.7)) / (abs(np.cos(a)) + abs(np.sin(a)))
+        x, y = int(MAP_CENTER[0] + r * np.cos(a)), int(MAP_CENTER[1] + r * np.sin(a) * MAP_SLOPE)
+        if 15 <= x <= 3200 and 15 <= y <= 1150 and not any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in NO_DROP):
+            spots.append((x, y))
+    return spots
+
+
+def move_out(points, edge):
+    """The same drop points, with those inside (or almost on) the red line moved to the nearest spot just outside it."""
+    if edge is None:
+        return points
+    spots = free_spots(edge)
+    moved = []
+    for x, y in points:
+        deg, dist = map_polar(x, y)
+        further = [s for s in spots if map_polar(*s)[1] > dist]  # never inwards
+        if further and dist < edge[deg] + RED_MARGIN * 0.6:
+            x, y = min(further, key=lambda s: (s[0] - x) ** 2 + (s[1] - y) ** 2)
+        moved.append((x, y))
+    return moved
+
+
+def drop_points(name, edge):
+    """The points listed in a tap script, outside the red area, as arguments for that script."""
+    points = runpy.run_path(os.path.join(HERE, name))["points"]  # read every time: edits count from the next attack
+    return [f"{x},{y}" for x, y in move_out(points, edge)]
+
+
+def tap_loops(count, points):
+    """How often to tap all the points to drop this many troops, with 10% spare taps for any that don't register.
+    2 if the count couldn't be read."""
+    return math.ceil(count * 1.1 / points) if count else 2
+
+
+#///////////////////////////////////# LOOT SIDE (heroes and siege machine drop near the most loot buildings)
+
+# (lowest match score, weight) per kind; the pictures are screens/loot/<kind>_<n>.png, at half size.
+# On 41 saved pictures every find above these was real; lower elixir, gold or collector limits match rocks and icons. New building levels need a new picture.
+LOOT_BUILDINGS = {"gold": (0.72, 2), "elixir": (0.6, 2), "dark": (0.75, 2),
+                  "mine": (0.5, 1), "collector": (0.58, 1), "drill": (0.63, 1)}
+LOOT_REACH = 500    # a building this far from the drop counts about a third of one right next to it
+LOOT_BETTER = 1.25  # leave the usual drop only for a spot with this much more loot around it
+_loot_pictures = []
+
+
+def half(img):
+    return cv2.resize(img, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+
+
+def loot_buildings(img):
+    """[(kind, x, y)] of the storages, mines, collectors and drills in a colour frame."""
+    if not _loot_pictures:
+        folder = os.path.join(SCREENS_DIR, "loot")
+        for f in sorted(os.listdir(folder)):
+            pic = cv2.imread(os.path.join(folder, f))
+            _loot_pictures.append((f.split("_")[0], pic, half(pic)))
+    small = half(img[:1170])
+    tiny = half(small)
+
+    def search(item):
+        kind, pic, tiny_pic = item
+        need = LOOT_BUILDINGS[kind][0]
+        h, w = pic.shape[:2]
+        # a rough search first, then an exact one only around the possible places: same finds, 3 times faster
+        score = cv2.matchTemplate(tiny, tiny_pic, cv2.TM_CCOEFF_NORMED)
+        maybe = (score >= need - 0.25) & (score == cv2.dilate(score, np.ones((9, 9))))
+        hits = []
+        for y, x in zip(*np.nonzero(maybe)):
+            x0, y0 = max(0, 2 * int(x) - 4), max(0, 2 * int(y) - 4)
+            part = small[y0:y0 + h + 8, x0:x0 + w + 8]
+            if part.shape[0] < h or part.shape[1] < w:
+                continue
+            _, best, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(part, pic, cv2.TM_CCOEFF_NORMED))
+            if best >= need:
+                hits.append((best, kind, (x0 + dx) * 2 + w, (y0 + dy) * 2 + h))
+        return hits
+
+    with ThreadPoolExecutor(6) as pool:
+        hits = sorted((h for found in pool.map(search, _loot_pictures) for h in found), reverse=True)
+    found = []
+    for _, kind, x, y in hits:  # best score first; one building can match several pictures
+        if x > 2520 and y < 350:
+            continue  # your own full dark elixir bar looks like a dark elixir storage
+        if all(abs(x - fx) > 50 or abs(y - fy) > 50 for _, fx, fy in found):
+            found.append((kind, x, y))
+    return found
+
+
+def loot_spot(img, edge, usual):
+    """Where to drop the heroes: the free spot with the most loot around it, or None to keep the usual one
+    (red line or loot buildings not found, or no side is clearly better)."""
+    found = loot_buildings(img) if edge is not None else []
+    if len(found) < 4:
+        return None
+
+    def loot_near(spot):
+        return sum(LOOT_BUILDINGS[k][1] * np.exp(-np.hypot(x - spot[0], (y - spot[1]) / MAP_SLOPE) / LOOT_REACH) for k, x, y in found)
+
+    best = max(free_spots(edge), key=loot_near, default=None)
+    return best if best and loot_near(best) >= loot_near(usual) * LOOT_BETTER else None
+
+
+def not_dropped(img, cards):
+    """The hero and siege cards (x) without the green health bar a card gets once it is on the field."""
+    def green(x):
+        part = img[1135:1175, x - 60:x + 60].astype(int)
+        b, g, r = part[:, :, 0], part[:, :, 1], part[:, :, 2]
+        return ((g > 150) & (g - r > 60) & (g - b > 60)).mean(axis=1).max()  # the fullest row
+    return [x for x in cards if green(x) < 0.3]
+
+
 #///////////////////////////////////# ATTACK (same taps and in-battle timings as bot.py)
 
 def attack():
@@ -541,28 +777,58 @@ def attack():
     Overall Damage reaches END_AT_DAMAGE and returns that %; otherwise returns None."""
     global _damage_hits
     _damage_hits = 0
-    tap(671, 1328)            # slot 1
-    if damage := run_helper("rapid_taps.py"):
-        return damage
-    tap(864, 1302)            # slot 2
-    if damage := run_helper("rapid_taps2.py"):
-        return damage
+    bar = read_troop_bar()
+    tap(bar["troops"][0][0], CARD_TAP_Y)
+    time.sleep(0.15)          # the red line gets brighter once a troop is selected
+    base = screenshot("bgr24")
+    edge = red_edge(base) if base is not None else None
+    if edge is None:
+        say("  ! Could not find the red area, using the usual drop points", Fore.YELLOW)
+    hero_drop = drop_points("heroes.py", edge)
+    looking = LOOT_SIDE_DROP and ThreadPoolExecutor(1).submit(loot_spot, base, edge, tuple(map(int, hero_drop[0].split(","))))  # while the troops drop
+    troop_drops = drop_points("rapid_taps.py", edge)
+    for i, (x, count) in enumerate(bar["troops"]):
+        if i:
+            tap(x, CARD_TAP_Y)
+        if damage := run_helper("rapid_taps.py", tap_loops(count, len(troop_drops)), *troop_drops):
+            return damage
+    siege_drop = drop_points("rapid_taps2.py", edge)
+    usual = hero_drop + siege_drop
+    if looking and (spot := looking.result()):
+        say("     Heroes and siege machine to the loot side", Fore.CYAN)
+        hero_drop = siege_drop = [f"{spot[0]},{spot[1]}"]
+    for x in bar["siege"]:
+        tap(x, CARD_TAP_Y)
+        if damage := run_helper("rapid_taps2.py", *siege_drop):
+            return damage
 
-    if damage := run_helper("heroes.py"):
+    if bar["heroes"] and (damage := run_helper("heroes.py", *hero_drop, *bar["heroes"])):
         return damage
     time.sleep(1)
+    for point in usual:  # anything still on the bar (tapped inside the red area) goes to the usual spots
+        img = screenshot("bgr24")
+        left = not_dropped(img, bar["siege"] + bar["heroes"]) if img is not None else []
+        if not left:
+            break
+        say(f"  ! {len(left)} of the heroes/siege machine did not drop, trying the usual spot", Fore.YELLOW)
+        if damage := run_helper("heroes.py", point, *left):
+            return damage
+        time.sleep(1)
 
-    tap(1816, 1307)           # slot 7 spell
-    time.sleep(0.2)
-    if damage := run_helper("spell.py"):
-        return damage
+    for x, _ in bar["spells"]:
+        tap(x, CARD_TAP_Y)
+        time.sleep(0.2)
+        if damage := run_helper("spell.py"):
+            return damage
     #tap(3016, 900)            # 4x speed
 
     if PICK_REWARD and (damage := pick_reward()):
         return damage
     if damage := sleep_watching(2):  # in-battle timing: let troops reach the base
         return damage
-    return run_helper("abilities.py") or sleep_watching(10)
+    if bar["heroes"] and (damage := run_helper("abilities.py", *bar["heroes"])):
+        return damage
+    return sleep_watching(10)
 
 
 def end_battle_now(templates):
@@ -952,6 +1218,7 @@ def show_settings():
         say(f"  End battle      {Fore.GREEN}ON{RESET}  at {END_AT_DAMAGE}% damage (or the usual timing)")
     else:
         say(f"  End battle      {Fore.RED}OFF{RESET}  {DIM}(usual timing){RESET}")
+    say(f"  Loot side drop  {Fore.GREEN + 'ON' if LOOT_SIDE_DROP else Fore.RED + 'OFF'}")
     if STOP_WHEN_FULL:
         say(f"  Stop when full  {Fore.GREEN}ON{RESET}  at {FULL_RULE} of: {GOLD}gold {FULL['gold']:,}{RESET}  "
             f"{ELIXIR}elixir {FULL['elixir']:,}{RESET}  {DARK}{BOLD}dark {FULL['dark']:,}{RESET}  "

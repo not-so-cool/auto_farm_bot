@@ -2,6 +2,7 @@ from openpyxl import load_workbook
 import time
 """Offline check of auto_farm_bot's screen recognition: python test_auto_farm_bot.py"""
 import os
+import runpy
 import tempfile
 
 import cv2
@@ -284,6 +285,155 @@ for n, v in saved:
     setattr(auto_farm_bot, n, v)
 print("village zoom ok")
 
+# troop bar: kinds, counts and tap positions, for a small and a big army; None while the clouds clear
+def bar_frame(name):
+    img = np.zeros((1440, 3216), np.uint8)
+    img[1180:] = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, name), cv2.IMREAD_GRAYSCALE)
+    return img
+near = lambda got, want: len(got) == len(want) and all(abs(a - b) <= 20 for a, b in zip(got, want))
+one, many = auto_farm_bot.troop_bar(bar_frame("bar_one.png")), auto_farm_bot.troop_bar(bar_frame("bar_many.png"))
+assert [c for _, c in one["troops"]] == [23] and [c for _, c in one["spells"]] == [11] and [c for _, c in one["extra"]] == [2], one
+assert near([one["troops"][0][0]] + one["siege"] + one["heroes"] + [one["spells"][0][0]], [590, 819, 1021, 1215, 1408, 1602, 1819]), one
+assert [c for _, c in many["troops"]] == [6, 6, 2, 2, 2, 2] and [c for _, c in many["spells"]] == [3, 1, 3], many
+assert near(many["siege"], [1445]) and near(many["heroes"], [1660, 1854, 2047, 2242]), many
+assert auto_farm_bot.troop_bar(bar_frame("bar_fading.png")) is None
+no_heroes = bar_frame("bar_one.png")  # heroes and siege missing: the gap still separates troops from spells
+no_heroes[1100:, 700:2196] = no_heroes[1100:, 1720:].copy()  # the cards close up
+no_heroes[1100:, 2196:] = 0
+missed = bar_frame("bar_one.png")  # the spell card's level number not seen: read again, don't skip the spells
+missed[1355:1400, 1740:1790] = 0
+assert auto_farm_bot.troop_bar(missed) is None
+only = auto_farm_bot.troop_bar(no_heroes)
+assert ([c for _, c in only["troops"]], only["siege"], only["heroes"], [c for _, c in only["spells"]]) == ([23], [], [], [11]), only
+
+# attack: taps every card found, waits for the clouds, and falls back to the old slots if the bar can't be read
+saved = [(n, getattr(auto_farm_bot, n)) for n in ("screenshot", "tap", "run_helper", "sleep_watching", "PICK_REWARD", "check_keys", "not_dropped")]
+auto_farm_bot.not_dropped = lambda img, cards: []
+frames, did = [], []
+grey = lambda: frames.pop(0) if len(frames) > 1 else frames[0]
+auto_farm_bot.screenshot = lambda fmt="gray": grey() if fmt == "gray" else cv2.cvtColor(grey(), cv2.COLOR_GRAY2BGR)
+auto_farm_bot.tap = lambda x, y: did.append(x)
+auto_farm_bot.run_helper = lambda name, *args: did.append((name, len(args)))
+auto_farm_bot.sleep_watching = lambda s: None
+auto_farm_bot.check_keys = lambda: None
+auto_farm_bot.PICK_REWARD = False
+taps = len(auto_farm_bot.drop_points("rapid_taps.py", None))
+frames[:] = [bar_frame("bar_fading.png"), bar_frame("bar_one.png"), bar_frame("bar_one.png")]
+auto_farm_bot.attack()
+assert [d for d in did if isinstance(d, tuple)] == [("rapid_taps.py", taps + 1), ("rapid_taps2.py", 1), ("heroes.py", 5), ("spell.py", 0), ("abilities.py", 4)], did
+assert near([d for d in did if isinstance(d, int)], [590, 819, 1819]), did
+did.clear()
+frames[:] = [bar_frame("bar_many.png")]
+auto_farm_bot.attack()
+assert [d[0] for d in did if isinstance(d, tuple)] == ["rapid_taps.py"] * 6 + ["rapid_taps2.py", "heroes.py"] + ["spell.py"] * 3 + ["abilities.py"], did
+frames[:] = [bar_frame("bar_fading.png")]
+assert auto_farm_bot.read_troop_bar(0.3)["troops"] == [(671, None)]
+for n, v in saved:
+    setattr(auto_farm_bot, n, v)
+print("troop bar ok")
+
+# red area: points inside the red line move just outside it, good points and unknown directions stay
+for name, inside, fine in (("red_grass.jpg", [(2521, 322), (2620, 937), (595, 937)], [(260, 652)]),
+                           ("red_stone.jpg", [(2620, 937), (260, 652), (595, 937)], [(707, 310)])):
+    edge = auto_farm_bot.red_edge(cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, name)))
+    assert edge is not None, name
+    for p, q in zip(inside, auto_farm_bot.move_out(inside, edge)):
+        assert q != p and np.hypot(q[0] - p[0], q[1] - p[1]) < 250, (name, p, q)
+        deg, dist = auto_farm_bot.map_polar(*q)
+        assert dist > edge[deg], (name, p, q)  # really outside
+        assert auto_farm_bot.move_out([q], edge) == [q], (name, q)  # and stays put when checked again
+    assert auto_farm_bot.move_out(fine, edge) == fine, name
+assert auto_farm_bot.red_edge(np.zeros((1440, 3216, 3), np.uint8)) is None
+assert auto_farm_bot.move_out([(1, 2)], None) == [(1, 2)]
+print("red area ok")
+
+# loot side: finds the loot buildings, and the heroes' spot is free, outside the red line and nearer the loot
+for name, least, side in (("red_grass.jpg", 14, lambda x, y: x > 1608 and y > 662), ("red_stone.jpg", 13, lambda x, y: x > 1608 and y > 662)):
+    img = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, name))
+    edge, found = auto_farm_bot.red_edge(img), auto_farm_bot.loot_buildings(img)
+    assert len(found) >= least and {"gold", "elixir", "collector", "mine"} <= {k for k, _, _ in found}, (name, found)
+    assert sum(k == "gold" for k, _, _ in found) == 4, (name, found)  # two different levels on red_stone
+    spot = auto_farm_bot.loot_spot(img, edge, (595, 937))
+    assert spot in auto_farm_bot.free_spots(edge) and side(*spot), (name, spot)
+    assert auto_farm_bot.loot_spot(img, edge, spot) is None  # already the best: keep it
+    assert auto_farm_bot.loot_spot(img, None, (595, 937)) is None
+empty = np.zeros((1440, 3216, 3), np.uint8)
+assert auto_farm_bot.loot_buildings(empty) == [] and auto_farm_bot.loot_spot(empty, edge, (595, 937)) is None
+
+# attack: heroes and siege machine go to the loot side, troops and spells do not
+saved = [(n, getattr(auto_farm_bot, n)) for n in ("screenshot", "tap", "run_helper", "sleep_watching", "PICK_REWARD", "check_keys", "red_edge", "loot_spot", "not_dropped", "LOOT_SIDE_DROP")]
+auto_farm_bot.not_dropped = lambda img, cards: []
+did = {}
+auto_farm_bot.screenshot = lambda fmt="gray": bar_frame("bar_one.png")
+auto_farm_bot.tap = lambda x, y: None
+auto_farm_bot.run_helper = lambda name, *args: did.update({name: args})
+auto_farm_bot.sleep_watching = lambda s: None
+auto_farm_bot.check_keys = lambda: None
+auto_farm_bot.PICK_REWARD = False
+auto_farm_bot.red_edge = lambda img: None
+auto_farm_bot.LOOT_SIDE_DROP = True
+for spot, hero, siege in (((2215, 1101), "2215,1101", "2215,1101"), (None, "595,937", "2323,1140")):
+    auto_farm_bot.loot_spot = lambda *a: spot
+    auto_farm_bot.attack()
+    assert did["heroes.py"][0] == hero and did["rapid_taps2.py"] == (siege,) and did["spell.py"] == (), did
+    usual_drops = auto_farm_bot.drop_points("rapid_taps.py", None)
+    assert did["rapid_taps.py"] == (auto_farm_bot.tap_loops(23, len(usual_drops)), *usual_drops), did
+auto_farm_bot.LOOT_SIDE_DROP = False  # setting off: never looks for loot, usual spots
+auto_farm_bot.loot_spot = lambda *a: 1 / 0
+auto_farm_bot.attack()
+assert did["heroes.py"][0] == "595,937" and did["rapid_taps2.py"] == ("2323,1140",), did
+for n, v in saved:
+    setattr(auto_farm_bot, n, v)
+print("loot side ok")
+
+# no drop spot closer in than the red line is on that side, even where the line is hidden (heroes once stayed on the bar)
+edge = np.full(360, 1300.0)
+edge[100:140] = 0      # hidden
+edge[200:230] = 1150   # a wall inside the base seen through a gap
+spots = auto_farm_bot.free_spots(edge)
+assert len(spots) > 100 and all(auto_farm_bot.map_polar(*s)[1] > 1330 for s in spots)
+
+# one side's line completely hidden, so only a wall was found there: no drop spots on that side
+edge = np.full(360, 1300.0)
+edge[90:180] = 990
+assert not any(110 < auto_farm_bot.map_polar(*s)[0] < 160 for s in auto_farm_bot.free_spots(edge))
+assert len(auto_farm_bot.free_spots(edge)) > 80
+
+# cards still on the bar are recognised by their missing health bar, and retried at the usual spots
+cards = [819, 1021, 1215, 1408, 1602]
+def card_frame(name):
+    img = np.zeros((1440, 3216, 3), np.uint8)
+    img[1130:1180, 740:1680] = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, name))
+    return img
+assert auto_farm_bot.not_dropped(card_frame("cards_dropped.png"), cards) == []
+assert auto_farm_bot.not_dropped(card_frame("cards_left.png"), cards) == cards
+saved = [(n, getattr(auto_farm_bot, n)) for n in ("screenshot", "tap", "run_helper", "sleep_watching", "PICK_REWARD", "check_keys", "red_edge", "loot_spot", "not_dropped", "LOOT_SIDE_DROP")]
+auto_farm_bot.screenshot = lambda fmt="gray": bar_frame("bar_one.png")
+auto_farm_bot.tap = lambda x, y: None
+auto_farm_bot.run_helper = lambda name, *args: did.append(args) if name == "heroes.py" else None
+auto_farm_bot.sleep_watching = lambda s: None
+auto_farm_bot.check_keys = lambda: None
+auto_farm_bot.PICK_REWARD = False
+auto_farm_bot.red_edge = lambda img: None
+auto_farm_bot.LOOT_SIDE_DROP = True
+auto_farm_bot.loot_spot = lambda *a: (1312, 163)
+for left, retries in (([[]], []), ([[819, 1021], []], [("595,937", 819, 1021)]),
+                      ([[1021], [1021]], [("595,937", 1021), ("2323,1140", 1021)])):
+    did = []
+    auto_farm_bot.not_dropped = lambda img, cards: left.pop(0)
+    auto_farm_bot.attack()
+    assert did[0][0] == "1312,163" and did[1:] == retries, did
+for n, v in saved:
+    setattr(auto_farm_bot, n, v)
+print("hero retry ok")
+
+# your own full dark elixir bar and rocks beside the base are not loot buildings
+scene = np.zeros((1440, 3216, 3), np.uint8)
+scene[200:330, 2560:2740] = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "storage_bar_full.png"))
+scene[560:900, 0:420] = cv2.imread(os.path.join(auto_farm_bot.SCREENS_DIR, "rocks.jpg"))
+assert auto_farm_bot.loot_buildings(scene) == [], auto_farm_bot.loot_buildings(scene)
+print("no false loot ok")
+
 # open_game: on opens the game at the start; off waits for you, and never opens it before the game was seen once
 with tempfile.TemporaryDirectory() as d:
     path = os.path.join(d, "settings.ini")
@@ -333,3 +483,27 @@ for on, screens, want in ((True, [], ["start"]), (True, [None] * 4, ["start", "r
 for n, v in saved:
     setattr(auto_farm_bot, n, v)
 print("open game ok")
+
+# troop taps: as many loops as the troop count needs
+assert [auto_farm_bot.tap_loops(c, 11) for c in (2, 10, 11, 23, 64, None)] == [1, 1, 2, 3, 7, 2]
+sent = []
+import sys
+real_run, auto_farm_bot.subprocess.run = auto_farm_bot.subprocess.run, lambda cmd, **k: sent.append(cmd)
+real_argv = sys.argv
+for argv, want in ((["3", "10,20", "30,40"], ["input tap 10 20", "input tap 30 40"] * 3), ([], None)):
+    sys.argv = ["rapid_taps.py", *argv]
+    runpy.run_path(os.path.join(auto_farm_bot.HERE, "rapid_taps.py"), run_name="__main__")
+    taps = sent.pop()[2].split(" ; ")
+    assert taps == want if want else len(taps) == 2 * len(auto_farm_bot.drop_points("rapid_taps.py", None)), taps
+sys.argv, auto_farm_bot.subprocess.run = real_argv, real_run
+print("troop loops ok")
+
+# loot_side_drop: read from the settings; off when an older settings.ini doesn't have it
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "settings.ini")
+    for extra, want in (("loot_side_drop = on\n", True), ("loot_side_drop = off\n", False), ("", False)):
+        with open(path, "w") as f:
+            f.write(ini + extra)
+        auto_farm_bot._settings_mtime = None
+        assert auto_farm_bot.load_settings(path) and auto_farm_bot.LOOT_SIDE_DROP is want, extra
+print("loot side setting ok")

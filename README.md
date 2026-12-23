@@ -21,6 +21,9 @@ The bot watches the phone's screen in real time and recognises which game screen
 - **Skip poor bases** (optional): reads the enemy's Available Loot and taps *Next* until a base meets your minimums.
 - **End battle at n% damage** (optional): reads the Overall Damage % during the battle and ends it as soon as it reaches your target; if it doesn't, the battle runs the usual timing.
 - **Stop when storages are full** (optional): reads your gold, elixir and dark elixir on the village screen; once all (or any) of your limits are reached, it closes the game, can lock the phone, and stops.
+- **Reads your army**: finds the troops, siege machine, heroes and spells on the troop bar, and repeats the troop taps as often as the troop count needs, so changing your army doesn't need new coordinates.
+- **Stays out of the red area**: finds the red line around the enemy base and moves drop points outside it. Heroes or a siege machine that still didn't drop are tried again at the usual spots.
+- **Loot side drop** (optional): finds the storages, mines, collectors and drills, and drops the heroes and siege machine on the side with the most of them.
 - **Fixes the zoom**: if your village is zoomed in, the enemy base opens zoomed in too and troops land on the red area. The bot checks the village before each attack and zooms it all the way out when needed.
 - **Daily star bonus**: claims the 2-star and 5-star daily bonus chests (Claim, 4 taps on the chest, Continue).
 - **Loot tracking**: reads each attack's loot and league bonus from the results screen (built-in digit recognition, no OCR library needed), and prints a session summary when you stop.
@@ -53,10 +56,10 @@ The bot watches the phone's screen in real time and recognises which game screen
 | Results       | Return Home button               | Return Home (after reading the loot) |
 
 4. **Attack:** on the enemy base, the bot runs the deploy scripts in order:
-   - `rapid_taps.py`: troop slot 1 dropped around the base
-   - `rapid_taps2.py`: troop slot 2 dropped around the base
-   - `heroes.py`: heroes (slots 3–6)
-   - `spell.py`: spells (slot 7)
+   - `rapid_taps.py`: each troop card, dropped around the base in as many loops as its count needs
+   - `rapid_taps2.py`: the siege machine
+   - `heroes.py`: the heroes
+   - `spell.py`: each spell card
    - 4x speed, waits for the troops to reach the base (picking rewards meanwhile), then `abilities.py` (hero abilities), then ends the battle.
 5. **Loot:** on the results screen it reads the "You got" numbers and the league bonus by splitting the digits into shapes and comparing them with the labelled digit images in `screens/digits/`.
 
@@ -212,6 +215,7 @@ min_dark = 8,000
 max_skips = 15          ; after this many Nexts in a row, attack anyway
 end_on_damage = on      ; end the battle early once Overall Damage reaches end_at_damage %
 end_at_damage = 50
+loot_side_drop = on     ; drop the heroes and siege machine on the side with the most loot buildings
 stop_when_full = on     ; stop and close the game once the storages reach these limits
 full_rule = all         ; all = every limit must be reached, any = one is enough
 full_gold = 31,000,000  ; your storage limits, raise them after an upgrade (0 = ignore)
@@ -235,13 +239,14 @@ auto_farm_bot/
 ├── requirements.txt        Python libraries
 ├── test_auto_farm_bot.py   offline tests
 ├── install_ocr_languages.ps1  optional: Windows OCR languages for non-Latin enemy names
-├── rapid_taps.py           deploy troop slot 1
-├── rapid_taps2.py          deploy troop slot 2
+├── rapid_taps.py           deploy the troops
+├── rapid_taps2.py          deploy the siege machine
 ├── heroes.py               deploy heroes
 ├── spell.py                drop spells
 ├── abilities.py            activate hero abilities
 ├── screens/                reference screenshots for each screen (capture home.png yourself), reward banner, digit images, test images
-│   └── digits/             labelled digit shapes for reading loot numbers
+│   ├── digits/             labelled digit shapes for reading loot numbers
+│   └── loot/               pictures of storages, mines, collectors and drills, at half size
 └── (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll, scrcpy-server: from the scrcpy release, not in the repo)
 ```
 
@@ -251,7 +256,7 @@ The bot taps fixed screen positions, so everything below must match your phone a
 
 - **Check recognition:** run `python auto_farm_bot.py check` and open each game screen. If a screen isn't recognised, capture it with `python auto_farm_bot.py capture <screen>` (`home`, `battle_menu`, `army`, `end_confirm`, `battle`, `results`).
 - **Different screen resolution:** take new reference screenshots with `python auto_farm_bot.py capture`, and update the tap coordinates in `auto_farm_bot.py` (`SCREENS`, `NEXT_TAP`, `REWARD_TAP`, …) and in the deploy scripts. The loot-reading areas (`LOOT_ROWS`, `AVAIL_ROWS`, `BONUS_AREA`) also need adjusting.
-- **Different army:** edit the slot taps in `attack()` (`auto_farm_bot.py`) and the drop points in `rapid_taps.py`, `rapid_taps2.py`, `heroes.py`, `spell.py` and `abilities.py`.
+- **Different army:** the cards are found by themselves. To change where things drop, edit the points in `rapid_taps.py`, `rapid_taps2.py`, `heroes.py`, `spell.py` and `abilities.py`.
 
 ## Troubleshooting
 
@@ -264,6 +269,7 @@ The bot taps fixed screen positions, so everything below must match your phone a
 | Enemy names blank or slightly wrong | Names are read with Windows OCR, which needs an OCR language installed (English comes with English Windows). The game font makes some letters ambiguous (`o`/`0`, upper/lower case), and names in other alphabets need that OCR language installed: run `install_ocr_languages.ps1` (Arabic, Russian, Chinese, Japanese, Korean; asks for admin rights) or add the language in Windows Settings → Time & language → Language. The bot uses every installed OCR language and keeps the reading in the matching alphabet. |
 | `loot_log.xlsx not updated` | The file is open in Excel, which locks it. Close it; the missed rows are written after the next attack. |
 | Bot keeps restarting the game | Something the bot doesn't recognise stays on screen. Check the saved `unknown_*.png` in `screens/`. Note: if you log in on another device, the restart takes the session back from it, so stop the bot first. |
+| Loot side drop misses a building | It doesn't know that level yet: cut out the middle of the building (60x68 px), shrink it to 30x34 and save it as `screens/loot/<kind>_<number>.png` (`gold`, `elixir`, `dark`, `mine`, `collector`, `drill`). |
 | Loot numbers look wrong | Compare with `screens/last_results.png`, which the bot saves on every results screen. |
 
 ## Credits

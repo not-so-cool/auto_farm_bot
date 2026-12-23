@@ -1,21 +1,12 @@
 import subprocess
+import sys
 
-points = [
-(1045,1307),  #slot 3
-(1245,1307), #slot 4
-(1445,1307), #slot 5
-(1616,1307)  #slot 6
-#(1816,1307)   #slot 7
-#(1809,1293), #temp
-]
-
+# auto_farm_bot.py passes the x of each hero card it found on the troop bar
 cmds = []
 
-for _ in range(1):
-    for x, y in points:
-        cmds.append(f"input tap {x} {y}")
-        cmds.append("sleep 1")
+for slot in sys.argv[1:]:
+    cmds.append(f"input tap {slot} 1307")
+    cmds.append("sleep 1")
 
-command = " ; ".join(cmds)
-
-subprocess.run(["adb", "shell", command])
+if cmds:
+    subprocess.run(["adb", "shell", " ; ".join(cmds)])
