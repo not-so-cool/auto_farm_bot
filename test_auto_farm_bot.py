@@ -283,3 +283,53 @@ for seen, want in (([], 3), ([3.0], 0), ([3.5, 1.0], 3), ([None, 1.0], 3), ([3.5
 for n, v in saved:
     setattr(auto_farm_bot, n, v)
 print("village zoom ok")
+
+# open_game: on opens the game at the start; off waits for you, and never opens it before the game was seen once
+with tempfile.TemporaryDirectory() as d:
+    path = os.path.join(d, "settings.ini")
+    for extra, want in (("open_game = off\n", False), ("open_game = on\n", True), ("", True)):  # older file without it: on
+        with open(path, "w") as f:
+            f.write(ini + extra)
+        auto_farm_bot._settings_mtime = None
+        assert auto_farm_bot.load_settings(path) and auto_farm_bot.OPEN_GAME is want, extra
+import contextlib
+import io
+names = ("start_game", "restart_game", "game_running", "load_settings", "stable_screen", "reward_visible", "time", "cv2", "OPEN_GAME", "MAX_RESTARTS")
+saved = [(n, getattr(auto_farm_bot, n)) for n in names]
+clock = iter(range(0, 100000, 10))
+auto_farm_bot.time = type("T", (), {"time": staticmethod(lambda: next(clock)), "sleep": staticmethod(lambda s: None)})
+auto_farm_bot.start_game = lambda: opened.append("start")
+auto_farm_bot.restart_game = lambda: opened.append("restart")
+auto_farm_bot.game_running = lambda: False
+auto_farm_bot.reward_visible = lambda img: False
+auto_farm_bot.load_settings = lambda: False
+auto_farm_bot.MAX_RESTARTS = 1
+
+
+def screens_then_stop(screens):
+    left = iter(screens)
+
+    def next_screen(templates):
+        name = next(left, "stop")
+        if name == "stop":
+            raise KeyboardInterrupt
+        return name, None
+    return next_screen
+
+
+for on, screens, want in ((True, [], ["start"]), (True, [None] * 4, ["start", "restart"]),
+                          (False, [None] * 20, []), (False, [None, "battle", None, None, None], ["restart"])):
+    opened = []
+    auto_farm_bot.OPEN_GAME = on
+    auto_farm_bot.stable_screen = screens_then_stop(screens)
+    tapped, auto_farm_bot.tap = auto_farm_bot.tap, lambda *a: None
+    attacked, auto_farm_bot.attack = auto_farm_bot.attack, lambda: None
+    waited, auto_farm_bot.wait_until_left = auto_farm_bot.wait_until_left, lambda *a, **k: None
+    with contextlib.redirect_stdout(io.StringIO()) as shown:
+        auto_farm_bot.run()
+    auto_farm_bot.tap, auto_farm_bot.attack, auto_farm_bot.wait_until_left = tapped, attacked, waited
+    assert opened == want, (on, screens, opened)
+    assert ("Waiting for you to open" in shown.getvalue()) is not on
+for n, v in saved:
+    setattr(auto_farm_bot, n, v)
+print("open game ok")

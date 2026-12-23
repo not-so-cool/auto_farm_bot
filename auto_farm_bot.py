@@ -85,6 +85,7 @@ STOP_WHEN_FULL = False
 FULL_RULE = "all"
 FULL = {"gold": 0, "elixir": 0, "dark": 0}
 LOCK_WHEN_FULL = False
+OPEN_GAME = True
 
 SETTINGS_FILE = os.path.join(HERE, "settings.ini")
 _settings_mtime = None
@@ -94,7 +95,7 @@ def load_settings(path=None):
     """Re-read settings.ini if it changed since the last read. True if new settings were applied;
     a broken file is reported and the previous settings are kept."""
     global _settings_mtime, PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS
-    global END_ON_DAMAGE, END_AT_DAMAGE, STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL
+    global END_ON_DAMAGE, END_AT_DAMAGE, STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL, OPEN_GAME
     path = path or SETTINGS_FILE
     try:
         mtime = os.path.getmtime(path)
@@ -123,6 +124,7 @@ def load_settings(path=None):
                 cfg.get("auto_farm_bot", "full_rule", fallback="all").strip().lower(),
                 {k: num(f"full_{k}", fallback="0") for k in ("gold", "elixir", "dark")},
                 cfg.getboolean("auto_farm_bot", "lock_when_full", fallback=False))
+        open_game = cfg.getboolean("auto_farm_bot", "open_game", fallback=True)
         if full[1] not in ("all", "any"):
             raise ValueError("full_rule must be all or any")
         if min(full[2].values()) < 0:
@@ -133,6 +135,7 @@ def load_settings(path=None):
     PICK_REWARD, SKIP_POOR_BASES, LOOT_RULE, MIN_GOLD, MIN_ELIXIR, MIN_DARK, MAX_SKIPS = new
     END_ON_DAMAGE, END_AT_DAMAGE = damage
     STOP_WHEN_FULL, FULL_RULE, FULL, LOCK_WHEN_FULL = full
+    OPEN_GAME = open_game
     return True
 
 NEXT_TAP = (2840, 1000)                      # Next button on the scouting screen
@@ -203,10 +206,15 @@ def lock_phone():
     subprocess.run([ADB, "shell", "input", "keyevent", "KEYCODE_SLEEP"], capture_output=True, stdin=subprocess.DEVNULL)
 
 
-def restart_game():
-    close_game()
+def start_game():
+    """Open the game, or bring it to the front if it is already open."""
     subprocess.run([ADB, "shell", "monkey", "-p", GAME, "-c", "android.intent.category.LAUNCHER", "1"],
                    capture_output=True, stdin=subprocess.DEVNULL)
+
+
+def restart_game():
+    close_game()
+    start_game()
 
 
 _unsaved_rows = []  # attacks kept while loot_log.xlsx can't be saved (e.g. open in Excel)
@@ -931,6 +939,7 @@ def check():
 
 
 def show_settings():
+    say(f"  Open game       {Fore.GREEN + 'ON' if OPEN_GAME else Fore.RED + 'OFF'}")
     say(f"  Pick a Reward   {Fore.GREEN + 'ON' if PICK_REWARD else Fore.RED + 'OFF'}")
     if SKIP_POOR_BASES:
         rule = "all of" if LOOT_RULE == "all" else "any of"
@@ -959,6 +968,8 @@ def run():
     if load_reward() is None:
         sys.exit("screens/reward.png is missing")
     load_settings()
+    if OPEN_GAME:
+        start_game()
 
     say(f"\n  {BOLD}auto_farm_bot{RESET}")
     say(f"  {'─' * 40}", DIM)
@@ -972,6 +983,7 @@ def run():
     header_shown = False
     loop_start = start = time.time()
     unknown_since = None
+    seen_game = asked = False  # with open_game off: wait for you to open the game
     stuck_since = None        # unknown screens in a row; not reset by the End Battle retries
     restarts = 0              # game restarts since the last known screen
     attack_skips = 0
@@ -995,6 +1007,14 @@ def run():
                 continue
             # after Okay, the battle screen can linger before results: don't tap End Battle again
             ending = time.time() - ended_at < END_GRACE
+
+            if name is None and not OPEN_GAME and not seen_game:
+                if not asked:
+                    say("\n  Waiting for you to open Clash of Clans (open_game is off)", Fore.YELLOW)
+                    asked = True
+                loop_start = time.time()
+                continue
+            seen_game = True
 
             if name is None:
                 stuck_since = stuck_since or time.time()

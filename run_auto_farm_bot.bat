@@ -15,10 +15,7 @@ if errorlevel 1 (
     goto again
 )
 
-echo Phone connected. Opening Clash of Clans...
-rem brings the game to the front if it is already open
-.\adb.exe shell monkey -p com.supercell.clashofclans -c android.intent.category.LAUNCHER 1 >nul 2>&1
-echo Starting auto_farm_bot...
+echo Phone connected. Starting auto_farm_bot...
 python auto_farm_bot.py
 
 :again

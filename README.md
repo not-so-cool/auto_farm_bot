@@ -202,6 +202,7 @@ All everyday settings are in `settings.ini`. You can edit and save it **while th
 
 ```ini
 [auto_farm_bot]
+open_game = on          ; open the game when the bot starts (off = wait until you open it)
 pick_reward = on        ; pick "Pick a Reward!" event rewards (turn off when the event ends)
 skip_poor_bases = off   ; skip bases with too little Available Loot (each Next costs gold)
 loot_rule = any         ; all = every minimum must be met, any = one is enough
