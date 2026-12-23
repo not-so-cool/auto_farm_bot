@@ -473,7 +473,6 @@ def fix_zoom():
         if img is not None:
             _zoomed_out = village_features(img)
     elif not zoom_ok():
-        say("     Village was zoomed in, zooming out", Fore.CYAN)
         zoom_all_out()
         if not zoom_ok():
             say("  ! Could not confirm the village zoom, attacking anyway", Fore.RED)
@@ -782,8 +781,6 @@ def attack():
     time.sleep(0.15)          # the red line gets brighter once a troop is selected
     base = screenshot("bgr24")
     edge = red_edge(base) if base is not None else None
-    if edge is None:
-        say("  ! Could not find the red area, using the usual drop points", Fore.YELLOW)
     hero_drop = drop_points("heroes.py", edge)
     looking = LOOT_SIDE_DROP and ThreadPoolExecutor(1).submit(loot_spot, base, edge, tuple(map(int, hero_drop[0].split(","))))  # while the troops drop
     troop_drops = drop_points("rapid_taps.py", edge)
@@ -795,7 +792,6 @@ def attack():
     siege_drop = drop_points("rapid_taps2.py", edge)
     usual = hero_drop + siege_drop
     if looking and (spot := looking.result()):
-        say("     Heroes and siege machine to the loot side", Fore.CYAN)
         hero_drop = siege_drop = [f"{spot[0]},{spot[1]}"]
     for x in bar["siege"]:
         tap(x, CARD_TAP_Y)
@@ -810,7 +806,6 @@ def attack():
         left = not_dropped(img, bar["siege"] + bar["heroes"]) if img is not None else []
         if not left:
             break
-        say(f"  ! {len(left)} of the heroes/siege machine did not drop, trying the usual spot", Fore.YELLOW)
         if damage := run_helper("heroes.py", point, *left):
             return damage
         time.sleep(1)
@@ -894,7 +889,6 @@ def reward_visible(img):
 
 
 def take_reward():
-    say("     Reward picked", Fore.CYAN)
     time.sleep(1.5)   # same delays as temp.py
     tap(*REWARD_TAP)
     time.sleep(1.5)   # the banner stays up ~1.5 s after the pick: shorter and it gets tapped again (measured)
@@ -1361,7 +1355,6 @@ def run():
                     continue
 
             if name == "daily_bonus":  # the chest opens after 4 taps; if one got lost it is still here, and is tapped again
-                say("     Tapping the daily bonus chest", Fore.CYAN)
                 for _ in range(4):
                     tap(*SCREENS[name][0])
                     time.sleep(0.3)
