@@ -276,11 +276,15 @@ auto_farm_bot.pinch_out = lambda: pinches.append(1)
 auto_farm_bot.screenshot = lambda: village
 auto_farm_bot.village_zoom = lambda img, ref: zooms.pop(0)
 auto_farm_bot._zoomed_out = None
-for seen, want in (([], 3), ([1.0], 0), ([1.2, 1.0], 1), ([3.0, 1.0], 1), ([None, 1.5, 1.0], 2), ([3.5] * 4, 3)):
+for seen, want in (([], 3), ([1.0], 0), ([1.2, 1.0], 1), ([3.0, 1.0], 1), ([None, 1.5, 1.0], 2), ([None] * 4, 3)):
     pinches.clear()
     zooms[:] = seen
     auto_farm_bot.fix_zoom()
     assert len(pinches) == want and not zooms, (seen, len(pinches))
+pinches.clear()
+zooms[:], before = [1.09] * 4, auto_farm_bot._zoomed_out  # as far out as the game goes: the new reference
+auto_farm_bot.fix_zoom()
+assert len(pinches) == 3 and not zooms and auto_farm_bot._zoomed_out is not before
 for n, v in saved:
     setattr(auto_farm_bot, n, v)
 print("village zoom ok")

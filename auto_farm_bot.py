@@ -476,8 +476,11 @@ def fix_zoom():
         if zoom_ok():
             return
         pinch_out()
-    if not zoom_ok():
+    img = screenshot()
+    if img is None or village_zoom(img, _zoomed_out) is None:
         say("  ! Could not confirm the village zoom, attacking anyway", Fore.RED)
+    else:
+        _zoomed_out = village_features(img)  # after a battle the game stops a bit closer (1.09): from now on that is fully out
 
 
 #///////////////////////////////////# SCREEN RECOGNITION
