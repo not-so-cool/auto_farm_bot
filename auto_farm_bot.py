@@ -412,9 +412,8 @@ def screenshot(fmt="gray"):
 #///////////////////////////////////# VILLAGE ZOOM
 
 # The enemy base opens zoomed in when the village was, and the taps then land on the red area.
-# Measured on the phone, compared to fully zoomed out: 2.0 when the game opens, 3.0 after every battle
-# (both give a normal enemy base), 3.5 = enemy base 1.3x too big.
-MAX_ZOOM = 3.1
+# How far out a village goes depends on its scenery (3x further on one than on another), so only fully zoomed out is safe.
+MAX_ZOOM = 1.03  # fully zoomed out again measures 1.000
 _sift = cv2.SIFT_create(3000)
 _zoomed_out = None  # features of the village fully zoomed out, taken at the first village screen of each run
 
@@ -472,10 +471,13 @@ def fix_zoom():
         img = screenshot()
         if img is not None:
             _zoomed_out = village_features(img)
-    elif not zoom_ok():
-        zoom_all_out()
-        if not zoom_ok():
-            say("  ! Could not confirm the village zoom, attacking anyway", Fore.RED)
+        return
+    for _ in range(3):
+        if zoom_ok():
+            return
+        pinch_out()
+    if not zoom_ok():
+        say("  ! Could not confirm the village zoom, attacking anyway", Fore.RED)
 
 
 #///////////////////////////////////# SCREEN RECOGNITION
